@@ -2,11 +2,14 @@
 // website (server actions) and, from Stage 2, the MCP tools. That is what
 // makes onboarding state shared: there is one code path and one database row.
 //
-// All reads/writes use the caller's RLS-scoped session client, so a forged
-// project id from another account simply isn't found.
+// The website passes the caller's RLS-scoped session client. The MCP server
+// passes the service-role client (an OAuth token is not a Supabase session),
+// which is why EVERY query here also filters by actor.accountId: a forged
+// project id from another account is simply not found, with or without RLS.
 
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { z } from "zod";
 import {
   requirementsSchema,
   inferSetupPlan,
@@ -307,4 +310,101 @@ export async function getProjectContext(actor: Actor, projectId: string): Promis
     .eq("project_id", projectId)
     .maybeSingle();
   return (data as ProjectContextRow | null) ?? null;
+}
+
+const contextItem = z.string().trim().min(1).max(500);
+export const contextPatchSchema = z
+  .object({
+    summary: z.string().trim().max(2000).optional(),
+    audience: z.string().trim().max(500).optional(),
+    conventions: z.string().trim().max(4000).optional(),
+    addDecisions: z
+      .array(z.object({ decision: contextItem, reason: z.string().trim().max(500).optional() }).strict())
+      .max(20)
+      .optional(),
+    addKnownIssues: z.array(contextItem).max(20).optional(),
+    resolveKnownIssues: z.array(contextItem).max(20).optional(),
+    addOutstandingTasks: z.array(contextItem).max(20).optional(),
+    completeTasks: z.array(contextItem).max(20).optional(),
+  })
+  .strict();
+export type ContextPatch = z.infer<typeof contextPatchSchema>;
+
+const MAX_LIST = 100;
+const textOf = (v: unknown) =>
+  typeof v === "string" ? v : v && typeof v === "object" && "text" in v ? String((v as { text: unknown }).text) : "";
+
+/**
+ * Append decisions / issues / tasks and edit the summary fields. Lists are
+ * capped (oldest dropped) so context stays small enough to load in one call.
+ */
+export async function updateProjectContext(actor: Actor, projectId: string, patch: ContextPatch): Promise<ProjectContextRow> {
+  assertWriter(actor);
+  const parsed = contextPatchSchema.safeParse(patch);
+  if (!parsed.success) throw new MagicError("validation", parsed.error.issues[0]?.message ?? "Invalid context update.");
+  const p = parsed.data;
+  const project = await getProject(actor, projectId);
+  const current = (await getProjectContext(actor, projectId)) ?? {
+    summary: project.description ?? "",
+    audience: null,
+    architecture: {},
+    decisions: [],
+    known_issues: [],
+    outstanding_tasks: [],
+    conventions: null,
+    source: "claude",
+    version: 0,
+    refreshed_at: null,
+    updated_at: new Date().toISOString(),
+  };
+  const now = new Date().toISOString();
+  const norm = (s: string) => s.trim().toLowerCase();
+
+  const decisions = [
+    ...(current.decisions as unknown[]),
+    ...(p.addDecisions ?? []).map((d) => ({ text: d.decision, reason: d.reason ?? null, at: now })),
+  ].slice(-MAX_LIST);
+
+  const resolve = new Set((p.resolveKnownIssues ?? []).map(norm));
+  const issues = [
+    ...(current.known_issues as unknown[]).filter((i) => !resolve.has(norm(textOf(i)))),
+    ...(p.addKnownIssues ?? []).map((text) => ({ text, at: now })),
+  ].slice(-MAX_LIST);
+
+  const done = new Set((p.completeTasks ?? []).map(norm));
+  const tasks = [
+    ...(current.outstanding_tasks as unknown[]).filter((t) => !done.has(norm(textOf(t)))),
+    ...(p.addOutstandingTasks ?? []).map((text) => ({ text, at: now })),
+  ].slice(-MAX_LIST);
+
+  const row = {
+    project_id: project.id,
+    account_id: actor.accountId,
+    summary: p.summary ?? current.summary,
+    audience: p.audience ?? current.audience,
+    conventions: p.conventions ?? current.conventions,
+    architecture: current.architecture,
+    decisions,
+    known_issues: issues,
+    outstanding_tasks: tasks,
+    source: actor.via === "claude" ? "claude" : "user",
+    version: current.version + 1,
+  };
+  const { data, error } = await actor.supabase
+    .from("magic_project_context")
+    .upsert(row, { onConflict: "project_id" })
+    .select("summary, audience, architecture, decisions, known_issues, outstanding_tasks, conventions, source, version, refreshed_at, updated_at")
+    .single();
+  if (error || !data) throw new MagicError("internal", "Couldn't save the project notes.");
+
+  await audit({
+    accountId: actor.accountId,
+    projectId: project.id,
+    actorType: actor.via,
+    actorUserId: actor.userId,
+    action: "project.context_updated",
+    summary: `Updated notes for ${project.name}`,
+    details: { fields: Object.keys(p) },
+  });
+  return data as ProjectContextRow;
 }

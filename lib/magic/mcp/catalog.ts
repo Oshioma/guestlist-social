@@ -104,4 +104,4 @@ export function toolsAvailableAtStage(stage: number): MagicToolInfo[] {
 }
 
 /** Current build stage of the MCP server. Bumped as stages ship. */
-export const MAGIC_MCP_LIVE_STAGE = 1;
+export const MAGIC_MCP_LIVE_STAGE = 2;

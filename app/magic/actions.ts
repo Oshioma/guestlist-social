@@ -5,7 +5,7 @@
 // delegates to the shared service in lib/magic/server, the same code the MCP
 // tools use.
 
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
@@ -25,6 +25,14 @@ import { audit } from "@/lib/magic/server/audit";
 import { detectDnsProvider, type DnsDetection } from "@/lib/magic/dns/detect";
 import { safeErrorMessage } from "@/lib/magic/redact";
 import type { OnboardingStepId } from "@/lib/magic/requirements";
+import { revokeGrant } from "@/lib/magic/mcp/store";
+import { originFromHeaders } from "@/lib/magic/mcp/http";
+import {
+  authorizationServerMetadataUrl,
+  issuerUrl,
+  protectedResourceMetadataUrl,
+  resourceUrl,
+} from "@/lib/magic/mcp/oauth";
 
 type Result<T> = { ok: true; data: T } | { ok: false; error: string };
 
@@ -181,4 +189,104 @@ export async function detectDomain(domain: string): Promise<Result<DnsDetection>
   } catch (e) {
     return { ok: false, error: safeErrorMessage(e, "We couldn't check that domain right now.") };
   }
+}
+
+// ── Claude connector (Stage 2) ──────────────────────────────────────────────
+
+/** Settings → Connected apps → Disconnect. Only the user's own grants. */
+export async function disconnectApp(formData: FormData): Promise<void> {
+  const ctx = await getMagicContextForAction();
+  if (!ctx) redirect("/magic/sign-in?next=/magic/settings");
+  const grantId = String(formData.get("grantId") ?? "");
+  const name = String(formData.get("clientName") ?? "an app").slice(0, 80);
+  if (await revokeGrant(grantId, ctx.user.id, ctx.accountId)) {
+    await audit({
+      accountId: ctx.accountId,
+      actorType: "user",
+      actorUserId: ctx.user.id,
+      action: "mcp.disconnected",
+      summary: `Disconnected ${name} from Magic Setup`,
+    });
+  }
+  revalidatePath("/magic/settings");
+  revalidatePath("/magic/claude");
+}
+
+export type ConnectionCheck = { label: string; ok: boolean; detail: string };
+
+/**
+ * "Test connection" on the Claude page. Fetches Magic's own public discovery
+ * documents and MCP endpoint exactly as Claude would (no token), and reports
+ * whether Claude has connected and used it.
+ */
+export async function testClaudeConnection(): Promise<Result<ConnectionCheck[]>> {
+  const ctx = await getMagicContextForAction();
+  if (!ctx) return { ok: false, error: "Please sign in again." };
+  if (!(await checkRateLimits([{ key: `magic-mcp-test:${ctx.user.id}`, limit: 10, windowSeconds: 60 }]))) {
+    return { ok: false, error: "Please wait a minute before testing again." };
+  }
+  const origin = originFromHeaders(await headers());
+  const checks: ConnectionCheck[] = [];
+  const get = async (url: string, init?: RequestInit) => {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 6000);
+    try {
+      return await fetch(url, { ...init, signal: ctrl.signal, redirect: "manual", cache: "no-store" });
+    } finally {
+      clearTimeout(t);
+    }
+  };
+
+  try {
+    const r = await get(protectedResourceMetadataUrl(origin));
+    const body = r.ok ? ((await r.json()) as { resource?: string }) : null;
+    checks.push({
+      label: "Connector address",
+      ok: !!body && body.resource === resourceUrl(origin),
+      detail: body ? `Claude will connect to ${body.resource}` : `Discovery returned HTTP ${r.status}`,
+    });
+  } catch {
+    checks.push({ label: "Connector address", ok: false, detail: "Couldn't reach the discovery document." });
+  }
+
+  try {
+    const r = await get(authorizationServerMetadataUrl(origin));
+    const body = r.ok ? ((await r.json()) as { issuer?: string; code_challenge_methods_supported?: string[]; registration_endpoint?: string }) : null;
+    const good = !!body && body.issuer === issuerUrl(origin) && !!body.registration_endpoint && !!body.code_challenge_methods_supported?.includes("S256");
+    checks.push({ label: "Secure sign-in", ok: good, detail: good ? "OAuth sign-in with PKCE is ready" : `Sign-in metadata ${body ? "is incomplete" : `returned HTTP ${r.status}`}` });
+  } catch {
+    checks.push({ label: "Secure sign-in", ok: false, detail: "Couldn't reach the sign-in metadata." });
+  }
+
+  try {
+    const r = await get(resourceUrl(origin), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+    });
+    const challenge = r.headers.get("www-authenticate") ?? "";
+    const good = r.status === 401 && challenge.includes("resource_metadata=");
+    checks.push({ label: "Magic endpoint", ok: good, detail: good ? "Online, and asks Claude to sign in" : `Unexpected response (HTTP ${r.status})` });
+  } catch {
+    checks.push({ label: "Magic endpoint", ok: false, detail: "Couldn't reach the endpoint." });
+  }
+
+  const { data: grants } = await ctx.supabase
+    .from("magic_mcp_grants")
+    .select("client_name, last_used_at")
+    .eq("account_id", ctx.accountId)
+    .is("revoked_at", null)
+    .order("last_used_at", { ascending: false, nullsFirst: false })
+    .limit(1);
+  const g = grants?.[0];
+  checks.push({
+    label: "Claude connected",
+    ok: !!g,
+    detail: g
+      ? g.last_used_at
+        ? `Last used ${new Date(g.last_used_at as string).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" })} UTC`
+        : "Approved. Start a chat in Claude and say “Run Magic”."
+      : "Not yet. Add the connector in Claude, then approve it.",
+  });
+  return { ok: true, data: checks };
 }

@@ -131,22 +131,55 @@ env vars → connect GitHub↔Vercel → deploy → verify → (domain) → (ema
 
 ## 7. MCP server (Stage 2)
 
-Target: MCP **2025-11-25** semantics over Streamable HTTP (what Claude supports
-today), tolerant of 2026-07-28 clients. Magic acts as its own OAuth 2.1
-authorisation server, using Supabase Auth sessions to log the customer in:
+Target: MCP **2025-11-25** over Streamable HTTP (also answers 2025-06-18 and
+2025-03-26 clients). Stateless, JSON responses only (no SSE, no
+`Mcp-Session-Id`), so it scales on serverless functions. Magic is its own
+OAuth 2.1 authorisation server; the customer signs in with their normal Magic
+(Supabase Auth) session.
 
-* `/.well-known/oauth-protected-resource` (RFC 9728): `resource` must equal the
-  exact connector URL; our AS listed first.
-* `/.well-known/oauth-authorization-server`: PKCE S256, `token_endpoint_auth_methods_supported` includes `none`,
-  `client_id_metadata_document_supported: true` (CIMD) **and** a
-  `registration_endpoint` (DCR fallback).
-* Unauthenticated `POST /api/magic/mcp` → `401` with
-  `WWW-Authenticate: Bearer resource_metadata="…"`.
-* Tokens are opaque, hashed at rest, audience-bound to the MCP resource, scoped
-  to **one Magic account**, and short-lived with refresh.
-* Tools come from `lib/magic/mcp/catalog.ts`. Only tools whose stage has shipped
-  are advertised. Results stay under the 150k-character cap, and every call
-  finishes inside the 240 s tool timeout (long work returns a workflow id to poll).
+```
+Claude ──POST /api/magic/mcp (no token)──▶ 401  WWW-Authenticate: Bearer resource_metadata="…"
+       ──GET /.well-known/oauth-protected-resource/api/magic/mcp──▶ { resource, authorization_servers:[<origin>/api/magic/oauth] }
+       ──GET /.well-known/oauth-authorization-server/api/magic/oauth──▶ endpoints, S256, DCR
+       ──POST /api/magic/oauth/register──▶ client_id (public client, no secret)
+browser──GET /magic/oauth/authorize?…──▶ sign in if needed → consent → Approve
+       ◀─302 https://claude.ai/api/mcp/auth_callback?code&state&iss
+Claude ──POST /api/magic/oauth/token (code + PKCE verifier)──▶ access (1 h) + refresh (30 d, rotating)
+       ──POST /api/magic/mcp  Authorization: Bearer mgc_at_…──▶ initialize / tools/list / tools/call
+```
+
+| Piece | File |
+|---|---|
+| Pure OAuth rules (scopes, PKCE, redirect + resource checks, DCR validation, metadata) | `lib/magic/mcp/oauth.ts` |
+| Codes/tokens/grants persistence (hash-only, atomic single use) | `lib/magic/mcp/store.ts` |
+| JSON-RPC core (pure, unit-tested) | `lib/magic/mcp/jsonrpc.ts` |
+| Tools (adapters over `lib/magic/server/projects.ts`) | `lib/magic/mcp/tools.ts` |
+| Token → actor (membership + plan re-read per request) | `lib/magic/mcp/actor.ts` |
+| Routes | `app/api/magic/mcp`, `app/api/magic/oauth/*`, `app/magic/oauth/authorize` |
+| Tables | `magic_mcp_clients`, `magic_mcp_grants`, `magic_mcp_auth_codes`, `magic_mcp_tokens` |
+
+Decisions:
+
+* **Path-scoped issuer** (`<origin>/api/magic/oauth`), so Magic never claims
+  `guestlistsocial.com`'s root OAuth metadata, which other products may need.
+* **DCR only, no CIMD (yet).** Claude uses DCR when CIMD isn't advertised.
+  CIMD means fetching a client-chosen URL server-side (SSRF surface). It can be
+  added with an allowlisted fetcher once needed.
+* **`resource` = request origin + `/api/magic/mcp`**, which equals the URL the user
+  pasted. Tokens are audience-bound to it and rejected anywhere else.
+* **One live grant per (client, user, account).** Reconnecting updates it.
+  Tokens hang off the grant, so revoking the grant (Settings → Disconnect)
+  kills every token at once.
+* **Service-role client for tools**, because an OAuth token is not a Supabase session. Every
+  service function filters by `accountId`, and the e2e suite proves another
+  account's project id is "not found".
+* **Role is re-checked per request**: removing a member or downgrading to
+  `member` takes effect on the next call, not at token expiry.
+* Only catalogue tools whose stage has shipped are advertised
+  (`liveTools()`); a unit test keeps the catalogue and implementation in sync,
+  and no approval-gated tool can go live before the approval flow exists.
+* Results: text summary + `structuredContent`, redacted, capped at 100k chars
+  (Claude's cap is 150k); per-tool timeout (30 s default; 240 s is Claude's).
 
 ## 8. Project intelligence
 

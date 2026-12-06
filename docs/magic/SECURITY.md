@@ -36,8 +36,30 @@ Magic holds powerful infrastructure permissions, so security is a product requir
 * Sign-out is POST-only and clears all local form drafts.
 * Provider OAuth (Stage 3+): `state` stored hashed with a 10-minute expiry and
   single use, PKCE S256, exact redirect URIs.
-* MCP OAuth (Stage 2): PKCE S256, audience-bound short-lived tokens, refresh
-  rotation, consent screen naming the Magic workspace.
+* MCP OAuth (Stage 2):
+  * PKCE **S256 only**. `plain` is refused. Codes are single use (an atomic `used_at`
+    flip) and last 5 minutes. A replayed code revokes every token issued from it.
+  * Codes, access tokens (1 h), refresh tokens (30 d) and client secrets are random
+    and prefixed (`mgc_ac_`, `mgc_at_`, `mgc_rt_`, `mgc_cs_`). **Only their
+    SHA-256 is stored.** The prefixes are in the redaction patterns.
+  * Refresh tokens rotate. Reusing an old one revokes the whole family.
+    Refresh can narrow scope but never widen it, and is capped by the grant's current scope.
+  * Tokens are audience-bound (RFC 8707) to `<origin>/api/magic/mcp`.
+  * Redirect URIs: exact match; https, or http on loopback (port may vary,
+    RFC 8252). No fragments, credentials or custom schemes. An unverified
+    client or redirect URI gets an error page, **never a redirect**.
+  * Consent: names the workspace and the scopes. An app whose return address
+    isn't claude.ai/claude.com is titled "unverified app", its self-chosen
+    name is quoted, and its return host is shown. The page sends
+    `frame-ancestors 'none'`, `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`.
+    The Approve/Deny server actions re-validate every parameter instead of trusting hidden fields.
+  * Scopes: `magic:read`, `magic:write`. A view-only member can only grant read.
+    Membership and role are re-read on every MCP request.
+  * The MCP endpoint validates `Origin` when present (claude.ai, claude.com, self,
+    loopback, plus `MAGIC_MCP_ALLOWED_ORIGINS`) and `MCP-Protocol-Version`.
+  * Tool results never contain tokens or provider secrets. Input is validated
+    with strict zod schemas. Errors are model-friendly messages; internals
+    are logged, not returned.
 
 ## Approvals
 Sensitive tools (`sensitivity: "sensitive"` in the catalogue) and steps flagged
@@ -67,8 +89,10 @@ origin checks. The OAuth callbacks validate `state`.
 
 ## Rate limiting
 Postgres fixed-window limiter (`check_rate_limit`) on sign-up, sign-in and DNS
-lookups. MCP and provider calls get per-account limits plus provider-aware
-backoff (Stage 2+).
+lookups (web and MCP). Stage 2 adds: client registration 30/h per IP, token
+endpoint 120/min per IP, MCP 240 requests/min per grant, connection test 10/min
+per user. Provider calls get provider-aware backoff (Stage 3+). The limiter
+fails open by design, so the per-grant limit is a safety valve, not a quota.
 
 ## Admin access
 Platform admins see aggregates and integration configuration status (env var
@@ -80,6 +104,9 @@ be permission-checked and written to the audit log with `actor_type = 'admin'`.
 digests after 90 days, finished jobs after 30 days, read notifications after 180
 days, health checks after 180 days, audit logs after 400 days, and usage after 2
 years. Workspace deletion cascades all Magic rows. Customer infrastructure is untouched.
+`magic_mcp_purge_expired()` (daily, 03:41 UTC) removes expired codes and tokens
+after 1 day, revoked tokens after 7 days, revoked grants after 90 days, and
+registered clients that never completed a grant after 30 days.
 
 ## Dependency scanning
 Run `npm audit --omit=dev` in CI (Stage 10 adds it as a required check).
