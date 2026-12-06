@@ -20,6 +20,9 @@ const AUTH_ROUTE_PREFIXES = [
   "/reset-password",
   "/accept-invite",
   "/auth",
+  "/magic/sign-in",
+  "/magic/start",
+  "/magic/sign-out",
 ];
 
 function isAuthRoute(next: string): boolean {

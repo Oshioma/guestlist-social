@@ -78,6 +78,14 @@ export async function middleware(request: NextRequest) {
     }
   }
 
+  // Magic Setup (/magic) is a separate product with its own account model. It
+  // only needs the Supabase session refreshed here; its pages enforce sign-in
+  // themselves (lib/magic/server/context.ts). Deliberately NOT run through the
+  // Guestlist role gating below, which would bounce Magic-only customers.
+  if (!isProoferHost && (path === "/magic" || path.startsWith("/magic/"))) {
+    return updateSession(request);
+  }
+
   const isProtected = PROTECTED_PREFIXES.some((p) => internalPath.startsWith(p));
 
   // Non-protected requests (auth pages, API, static, marketing pages) pass
@@ -283,5 +291,7 @@ export const config = {
     "/onboarding",
     "/connect/:path*",
     "/connect",
+    "/magic",
+    "/magic/:path*",
   ],
 };

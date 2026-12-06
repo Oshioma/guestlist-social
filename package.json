@@ -9,7 +9,9 @@
     "migrations:check": "node --env-file=.env.local scripts/check-schema.mjs",
     "smoke:reaper": "node --env-file=.env.local scripts/smoke-reaper-loop.mjs",
     "test:e2e": "npx playwright test",
-    "test:e2e:headed": "npx playwright test --headed"
+    "test:e2e:headed": "npx playwright test --headed",
+    "test:magic": "node --conditions=react-server --import tsx --test tests/magic/unit/*.test.ts",
+    "test:magic:db": "bash scripts/magic-test-db.sh"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.88.0",
@@ -30,6 +32,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "tailwindcss": "^4",
+    "tsx": "^4.23.15",
     "typescript": "^5"
   }
 }
