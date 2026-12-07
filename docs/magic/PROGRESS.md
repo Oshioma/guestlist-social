@@ -3,7 +3,7 @@
 Legend: ✅ working and verified · 🧪 verified by automated/mocked tests only ·
 ⏳ built, awaiting credentials/registration/deploy · ⬜ not started
 
-## Stage 1: Foundation (PR #435)
+## Stage 1: Foundation (PR #435, merged)
 
 | Item | Status | Notes |
 |---|---|---|
@@ -38,11 +38,11 @@ Legend: ✅ working and verified · 🧪 verified by automated/mocked tests only
 3. Make yourself a platform admin:
    `insert into public.magic_platform_admins (user_id) select id from auth.users where email = '<you>';`
 
-## Stage 2: MCP server + OAuth (this PR, stacked on Stage 1)
+## Stage 2: MCP server + OAuth (PR #436, merged)
 
 | Item | Status | Notes |
 |---|---|---|
-| Schema (`20261207_magic_mcp_oauth.sql`): clients, grants, auth codes, tokens | 🧪 | Applies + replays on local Postgres; `mcp_oauth_rls.sql` proves clients/codes/tokens are invisible to `anon`/`authenticated`, a user sees only their own grants and can't write them, purge works, account deletion cascades. Assertions fail when a leaky policy or grant is injected. **Not applied to production.** |
+| Schema (`20261207_magic_mcp_oauth.sql`): clients, grants, auth codes, tokens | 🧪 | Applies + replays on local Postgres; `mcp_oauth_rls.sql` proves clients/codes/tokens are invisible to `anon`/`authenticated`, a user sees only their own grants and can't write them, purge works, account deletion cascades. Assertions fail when a leaky policy or grant is injected. Applied to production by the migrations workflow on merge. |
 | Retention (pg_cron `magic-mcp-purge-expired`, 03:41 UTC) | 🧪 | Scheduled only if pg_cron exists |
 | OAuth discovery (RFC 9728 + RFC 8414, path-scoped issuer) | 🧪 | Served via rewrites; checked over HTTP against `next start` |
 | Dynamic client registration (RFC 7591) | 🧪 | HTTP e2e (local REST stand-in → local Postgres) |
@@ -73,4 +73,42 @@ been exercised against a real Supabase project or the real Claude app yet.
 4. Optional env: `MAGIC_PUBLIC_ORIGIN` pins the public origin (only needed behind an unusual proxy);
    `MAGIC_MCP_ALLOWED_ORIGINS` adds browser origins allowed to call the MCP endpoint.
 
-## Next: Stage 3 (GitHub)
+## Stage 3: GitHub (this PR)
+
+| Item | Status | Notes |
+|---|---|---|
+| Schema (`20261208_magic_github.sql`): installations table, refresh lease, OAuth state mode/context | 🧪 | Applies + replays; `github_rls.sql`: members read only their own installations, nobody but the server writes them; credentials/states invisible |
+| Connect GitHub: user authorisation (PKCE S256, single-use state bound to user + account) → install | 🧪 | Unit-tested URL/exchange/refresh; callback never exchanges a `code` without a valid state it issued |
+| Token storage + refresh (8 h access, single-use 6-month refresh) | 🧪 | Encrypted at rest (AES-GCM, AAD bound to account + kind + connection). Service e2e: 3 concurrent callers on an expired token → exactly 1 refresh (DB lease); `bad_refresh_token` → connection "expired", asks to reconnect |
+| Installations sync (only Magic's own app) | 🧪 | Service e2e against a fake GitHub |
+| Create private repo + starter push (one tree + one commit, `Magic-Setup-Project` trailer) | 🧪 | Service e2e: one repo, one commit of 20 files on GitHub's initial commit; retry is a no-op; crash between commit and ref update → retry adopts the repo, no duplicate; name conflict → clear error, no leftover row; other tenant → "not found" |
+| Starter template (static and Supabase variants) | 🧪 | Both variants `npm install` + `next build` cleanly; customer text only in a JSON literal (`lib/site.ts`) |
+| Link existing repo (needs push access + Magic installed on its owner) · Stop using in Magic (changes nothing on GitHub) | 🧪 | Detach verified to make no GitHub call |
+| Webhook `/api/magic/webhooks/github` | 🧪 | HMAC checked first; redelivery deduped; installation deleted/suspend/unsuspend, repository deleted/renamed/archived, authorization revoked (tokens deleted), push (last commit) |
+| Disconnect | 🧪 | Revokes the token at GitHub (best effort), deletes ciphertext and installations; repositories untouched |
+| UI: Connections card (account, installs, Finish setup / Choose repositories / Disconnect), project Infrastructure → Code panel (create / link / detach, drafts auto-saved, cleared on submit) | 🧪 | Type-checked and built; not yet clicked through against real GitHub |
+| MCP: `magic_check_connections`, `magic_get_repository`, `magic_create_repository` (live stage 3) | 🧪 | Catalogue ↔ implementation test |
+| Against a real GitHub account | ⏳ | Needs the GitHub App created (steps on `/magic/admin` and in `lib/magic/providers/registry.ts`) and its env vars set |
+
+"🧪" for Stage 3 means: unit tests plus a service-level run against local
+Postgres (through the test-only REST stand-in) and an **in-process fake
+GitHub**. No real GitHub account has been used yet, so nothing here is ✅.
+
+### Verification run (Stage 3)
+
+* `npx tsc --noEmit`: clean · `npm run build`: success
+* `npm run test:magic`: 51/51 · `npm run test:magic:db`: 3 SQL suites pass
+* Service e2e (not committed): 11/11 · starter builds: static ✓, Supabase ✓
+
+### To activate Stage 3
+
+1. Create the GitHub App exactly as listed on `/magic/admin` (GitHub card). Key points:
+   callback `/api/magic/oauth/github/callback`; **Expire user authorization tokens** on;
+   **Request user authorization (OAuth) during installation** on; webhook
+   `/api/magic/webhooks/github` with a secret; permissions **Repository creation**
+   (or Administration if not offered), **Contents** write, **Metadata** read, **Workflows** write.
+2. Set `MAGIC_GITHUB_APP_SLUG`, `MAGIC_GITHUB_CLIENT_ID`, `MAGIC_GITHUB_CLIENT_SECRET`,
+   `MAGIC_GITHUB_WEBHOOK_SECRET` and `MAGIC_ENCRYPTION_KEY` in Vercel (Production) and redeploy.
+3. `/magic/connect` → Connect GitHub → install → open a project → Infrastructure → Create repository.
+
+## Next: Stage 4 (Vercel)

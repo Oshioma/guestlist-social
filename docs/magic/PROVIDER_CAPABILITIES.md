@@ -288,6 +288,16 @@ Source: https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-r
 
 #### Webhooks
 - GitHub App webhooks are configured at the app level, for example `installation`, `installation_repositories`, `push` and `repository`. The event list is not re-verified in this session.
+- Signature: `X-Hub-Signature-256: sha256=<HMAC-SHA256(secret, raw body)>`; delivery id in `X-GitHub-Delivery`. Implemented in Stage 3.
+
+#### As implemented in Stage 3 (re-checked 2026-12-07)
+- User authorisation: `/login/oauth/authorize` accepts `code_challenge` + `code_challenge_method=S256`; the exchange sends `code_verifier`. Token responses arrive as HTTP 200 with an `error` field on failure.
+- With "Expire user authorization tokens" on: access tokens last 8 h, refresh tokens 6 months, and using a refresh token invalidates it and the old access token (so Magic refreshes single-flight).
+- `GET /user/installations` lists installations of *this* app the user can access; Magic also filters by `app_slug`.
+- Revocation: `DELETE /applications/{client_id}/token` with Basic client auth.
+- `auto_init: true` gives the new repo a first commit, so the Git Data API (tree → commit → `PATCH` ref, `force: false`) can add the starter as **one** commit. That's 3 writes instead of one per file (secondary limit: 80 content writes/min).
+- The install flow's `state` passthrough is not documented, so Magic never relies on it.
+- Permission for creating repos: GitHub's "permissions required for GitHub Apps" page lists `POST /user/repos` and `POST /orgs/{org}/repos` under both **Administration (write)** and **Repository creation (write)**. Magic asks for Repository creation and falls back to Administration only if GitHub doesn't offer it. To be confirmed on the first real install.
 
 #### Approval and manual steps
 - The user authorises the app.

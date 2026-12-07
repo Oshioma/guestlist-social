@@ -1,7 +1,7 @@
 // What Claude is told when it connects (MCP `initialize` → instructions).
 // Pure data.
 
-export const MAGIC_SERVER_INFO = { name: "magic-setup", title: "Magic Setup", version: "0.2.0" };
+export const MAGIC_SERVER_INFO = { name: "magic-setup", title: "Magic Setup", version: "0.3.0" };
 
 export const MAGIC_INSTRUCTIONS = `Magic Setup turns a person's idea into a real website: a GitHub repository, Vercel hosting, a Supabase database and Resend email, set up through official APIs. The user is often a complete beginner. Use plain English, no jargon, one question at a time.
 
@@ -11,6 +11,8 @@ Commands the user may type:
 - "Magic Context": magic_get_project_context for the website they mean.
 - "Magic Explain": magic_get_project_architecture.
 - "Magic Domain": if they own a domain, magic_detect_dns_provider.
+- "Magic Check": magic_check_connections.
+- After the plan: if GitHub is connected, offer to create the website's private repository with magic_create_repository (ask first). Afterwards magic_get_repository shows it and how to clone it.
 
 Rules:
 - Only save answers the user actually gave. Never invent a domain name or a business detail.

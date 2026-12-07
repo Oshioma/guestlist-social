@@ -1,4 +1,5 @@
-// Magic Setup MCP tools: Stage 2 onboarding, projects and DNS detection.
+// Magic Setup MCP tools: Stage 2 onboarding, projects and DNS detection;
+// Stage 3 GitHub (connections, repository).
 //
 // Each tool is a thin adapter over the same service functions the website
 // uses (lib/magic/server/projects.ts), so Claude and the dashboard share one
@@ -34,6 +35,7 @@ import {
   type Actor,
   type ProjectRow,
 } from "../server/projects";
+import { createProjectRepository, getProjectRepository, githubStatus } from "../server/github";
 import { MAGIC_MCP_LIVE_STAGE, MAGIC_TOOLS } from "./catalog";
 import { ToolError, type ToolDef, type ToolOutput } from "./jsonrpc";
 
@@ -412,7 +414,8 @@ const planSetup: Tool = {
       `Setup plan for ${p.name} (${plan.templateLabel}):`,
       ...plan.summary.map((s) => `• ${s}`),
       ...(plan.costNotes.length ? ["Costs:", ...plan.costNotes.map((c) => `• ${c}`)] : []),
-      "Nothing has been created yet. Creating the accounts and website from this plan arrives in a later stage of Magic Setup; the user can review the plan at " +
+      "Available now: once GitHub is connected (magic_check_connections), magic_create_repository creates the private code repository with the starter website. " +
+        "Hosting, database and email setup arrive in later stages of Magic Setup. The user can review the plan at " +
         `${ctx.origin}/magic/projects/${p.id}.`,
     ].join("\n");
     return { text, data: { ready: true, project: projectSummary(p, ctx.origin), plan, liveStage: MAGIC_MCP_LIVE_STAGE } };
@@ -440,6 +443,95 @@ const detectDns: Tool = {
   },
 };
 
+// ── Stage 3: GitHub ─────────────────────────────────────────────────────────
+
+const checkConnections: Tool = {
+  name: "magic_check_connections",
+  title: "Check connected accounts",
+  description:
+    "Check which platform accounts are connected to Magic Setup and whether they still work (currently GitHub; Vercel, Supabase and Resend follow). Read-only.",
+  input: z.object({}),
+  scope: "magic:read",
+  readOnly: true,
+  openWorld: true,
+  timeoutMs: 20_000,
+  handler: async (_args: Record<string, never>, ctx) => {
+    const gh = await githubStatus(ctx.actor.accountId);
+    const connectUrl = `${ctx.origin}/magic/connect`;
+    const lines: string[] = [];
+    if (!gh.available) lines.push("• GitHub: not switched on in Magic Setup yet.");
+    else if (!gh.connected)
+      lines.push(`• GitHub: ${gh.login ? `connection for ${gh.login} needs attention (${gh.problem ?? gh.status})` : "not connected"}. Connect at ${connectUrl}`);
+    else {
+      const active = gh.installations.filter((i) => i.status === "active").map((i) => i.target_login);
+      lines.push(`• GitHub: connected as ${gh.login}.${active.length ? ` Can create repositories in: ${active.join(", ")}.` : ""}`);
+      if (gh.problem) lines.push(`  ${gh.problem} Fix it at ${connectUrl}`);
+    }
+    for (const p of ["vercel", "supabase", "resend"] as const) {
+      lines.push(`• ${getProviderInfo(p)?.name ?? p}: ${providerActivation(p).status === "available" ? "available to connect" : "connecting opens in a later stage"}.`);
+    }
+    return { text: lines.join("\n"), data: { github: gh, connectUrl } };
+  },
+};
+
+const getRepositoryTool: Tool = {
+  name: "magic_get_repository",
+  title: "Website's GitHub repository",
+  description: "The website's GitHub repository (name, link, branch) and its five most recent commits. Read-only.",
+  input: z.object({ projectId }),
+  scope: "magic:read",
+  readOnly: true,
+  openWorld: true,
+  timeoutMs: 20_000,
+  handler: async (args: { projectId: string }, ctx) => {
+    const repo = await getProjectRepository(ctx.actor, args.projectId, { live: true });
+    if (!repo) {
+      return {
+        text: "This website doesn't have a GitHub repository yet. Use magic_create_repository (after the user agrees) or create one from the website's Infrastructure page.",
+        data: { repository: null },
+      };
+    }
+    const commits = (repo.recentCommits ?? []).map((c) => `  ${c.sha} ${c.message}${c.author ? ` (${c.author})` : ""}`);
+    const text = [
+      `Repository: ${repo.fullName} (${repo.private ? "private" : "public"}), branch ${repo.defaultBranch}`,
+      repo.url,
+      repo.missing ? "Warning: GitHub no longer shows this repository to Magic." : repo.problem ? `Problem: ${repo.problem}` : null,
+      repo.status === "creating" ? "Setup didn't finish. Running magic_create_repository again completes it safely." : null,
+      commits.length ? "Recent commits:\n" + commits.join("\n") : null,
+      `To work on the code: git clone ${repo.url}.git`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+    return { text, data: { repository: repo } };
+  },
+};
+
+const createRepositoryTool: Tool = {
+  name: "magic_create_repository",
+  title: "Create the website's GitHub repository",
+  description:
+    "Create a PRIVATE GitHub repository for the website in the user's own GitHub account (or an organisation where Magic Setup is installed) and add the starter website plus CLAUDE.md and project docs as one commit. Free on GitHub. Ask the user before calling. Safe to call again: it never creates a duplicate and finishes an interrupted setup.",
+  input: z.object({
+    projectId,
+    name: z.string().trim().min(1).max(100).optional().describe("Repository name. Defaults to the website's short name."),
+    owner: z.string().trim().max(39).optional().describe("GitHub user or organisation. Defaults to the user's own account."),
+  }),
+  scope: "magic:write",
+  readOnly: false,
+  openWorld: true,
+  timeoutMs: 55_000,
+  handler: async (args: { projectId: string; name?: string; owner?: string }, ctx) => {
+    if (!(await checkRateLimit(`magic-repo-create:${ctx.actor.accountId}`, 10, 3600))) {
+      throw new ToolError("Too many repositories created in the last hour. Try again later.");
+    }
+    const repo = await createProjectRepository(ctx.actor, args.projectId, { name: args.name, owner: args.owner });
+    return {
+      text: `${repo.created ? "Created" : "Already set up:"} ${repo.fullName} (private), with the starter website and project docs.\n${repo.url}\nClone it with: git clone ${repo.url}.git`,
+      data: { repository: repo },
+    };
+  },
+};
+
 const IMPLEMENTED: Tool[] = [
   magicStart,
   getOnboardingStatus,
@@ -453,6 +545,9 @@ const IMPLEMENTED: Tool[] = [
   updateContextTool,
   planSetup,
   detectDns,
+  checkConnections,
+  getRepositoryTool,
+  createRepositoryTool,
 ];
 
 /** Tools Claude sees: implemented AND live at the current stage per the catalogue. */

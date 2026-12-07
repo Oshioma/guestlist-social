@@ -19,21 +19,20 @@ type Requirement = {
 const REQUIREMENTS: Record<MagicProviderId, Requirement> = {
   github: {
     env: [
-      "MAGIC_GITHUB_APP_ID",
       "MAGIC_GITHUB_APP_SLUG",
       "MAGIC_GITHUB_CLIENT_ID",
       "MAGIC_GITHUB_CLIENT_SECRET",
-      "MAGIC_GITHUB_PRIVATE_KEY",
       "MAGIC_GITHUB_WEBHOOK_SECRET",
+      "MAGIC_ENCRYPTION_KEY",
     ],
     steps: [
-      "Create a GitHub App (Settings → Developer settings → GitHub Apps) named “Magic Setup”.",
-      "Callback URL: https://guestlistsocial.com/api/magic/oauth/github/callback; enable “Request user authorization (OAuth) during installation” and “Expire user authorization tokens”.",
-      "Permissions: Repository → Administration (write) or the newer Repository creation (write), Contents (write), Metadata (read), Workflows (write), Actions (read). Account → none.",
-      "Webhook URL: https://guestlistsocial.com/api/magic/webhooks/github with a random secret.",
-      "Copy the App ID, slug, client ID/secret, a generated private key and the webhook secret into Vercel env.",
+      "Create a GitHub App (Settings → Developer settings → GitHub Apps) named “Magic Setup”. Make it public so customers can install it.",
+      "Callback URL: https://guestlistsocial.com/api/magic/oauth/github/callback. Turn ON “Expire user authorization tokens” and “Request user authorization (OAuth) during installation”. Setup URL: leave blank.",
+      "Permissions: Repository creation (read and write) if GitHub offers it; otherwise Repository → Administration (read and write), which is what GitHub's docs list for creating repositories. Plus Repository → Contents (read and write), Metadata (read-only), Workflows (read and write). Nothing else. If creating a repository fails with a permission error, add Administration.",
+      "Webhook: active, URL https://guestlistsocial.com/api/magic/webhooks/github, a long random secret. Subscribe to: Repository, Push (installation and authorization events are always sent).",
+      "Copy the app slug, client ID, a generated client secret and the webhook secret into Vercel env (Production), plus MAGIC_ENCRYPTION_KEY if it isn't set yet, then redeploy.",
     ],
-    implemented: false,
+    implemented: true,
   },
   vercel: {
     env: ["MAGIC_VERCEL_INTEGRATION_SLUG", "MAGIC_VERCEL_CLIENT_ID", "MAGIC_VERCEL_CLIENT_SECRET"],

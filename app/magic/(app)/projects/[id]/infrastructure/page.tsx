@@ -4,8 +4,12 @@ import { getProjectRows } from "@/lib/magic/server/queries";
 import { getProviderInfo } from "@/lib/magic/config/providers";
 import { TabSection, StageNote } from "../../../../_components/TabSection";
 import { formatDate } from "../../../../_components/status";
+import { githubAvailable, getProjectRepository } from "@/lib/magic/server/github";
+import { repositoryName } from "@/lib/magic/templates/starter";
+import { RepositoryPanel, type RepoView } from "./RepositoryPanel";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 export const metadata: Metadata = { title: "Infrastructure" };
 
 type Resource = { provider: string; resource_type: string; external_id: string; external_name: string | null; external_url: string | null; status: string; created_at: string };
@@ -13,8 +17,55 @@ type EnvVar = { name: string; source_provider: string; destination: string; envi
 
 export default async function InfrastructurePage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const { ctx, project } = await loadProjectPage(id, "/infrastructure");
+  const { ctx, actor, project } = await loadProjectPage(id, "/infrastructure");
   const advanced = ctx.mode === "advanced";
+
+  // GitHub state for the repository panel. Reads go through the RLS-scoped
+  // session client except the live repo lookup, which is keyed to actor.accountId.
+  const [{ data: conn }, { data: installs }, liveRepo] = await Promise.all([
+    ctx.supabase
+      .from("magic_provider_connections")
+      .select("status")
+      .eq("account_id", ctx.accountId)
+      .eq("provider", "github")
+      .in("status", ["connected", "expired", "error"])
+      .limit(1)
+      .maybeSingle(),
+    ctx.supabase
+      .from("magic_provider_installations")
+      .select("target_login, target_type")
+      .eq("account_id", ctx.accountId)
+      .eq("provider", "github")
+      .eq("status", "active"),
+    getProjectRepository(actor, project.id, { live: true }).catch(() => null),
+  ]);
+  const owners = (installs ?? [])
+    .sort((a, b) => (a.target_type === "User" ? -1 : b.target_type === "User" ? 1 : 0))
+    .map((i) => String(i.target_login ?? ""))
+    .filter(Boolean);
+  const githubState = !githubAvailable()
+    ? "unavailable"
+    : !conn
+      ? "not_connected"
+      : conn.status !== "connected"
+        ? "broken"
+        : owners.length === 0
+          ? "needs_install"
+          : "ready";
+  const repo: RepoView | null = liveRepo
+    ? {
+        fullName: liveRepo.fullName,
+        url: liveRepo.url,
+        defaultBranch: liveRepo.defaultBranch,
+        private: liveRepo.private,
+        status: liveRepo.status,
+        linked: liveRepo.linked,
+        missing: liveRepo.missing,
+        problem: liveRepo.problem,
+        recentCommits: liveRepo.recentCommits,
+      }
+    : null;
+
   const [resources, envVars] = await Promise.all([
     getProjectRows<Resource>(ctx, "magic_provider_resources", project.id, "provider, resource_type, external_id, external_name, external_url, status, created_at"),
     getProjectRows<EnvVar>(ctx, "magic_environment_variables", project.id, "name, source_provider, destination, environment, visibility, status, last_verified_at", { column: "name", ascending: true }, 200),
@@ -22,6 +73,23 @@ export default async function InfrastructurePage({ params }: { params: Promise<{
 
   return (
     <div className="mg-stack">
+      <section className="mg-panel mg-panel-pad" aria-labelledby="repo-h">
+        <h2 id="repo-h" style={{ fontSize: 16, marginBottom: 4 }}>
+          Code (GitHub)
+        </h2>
+        <p className="mg-faint" style={{ marginBottom: 12 }}>
+          Your website&apos;s code lives in a repository in your own GitHub account. Claude works on it there.
+        </p>
+        <RepositoryPanel
+          projectId={project.id}
+          defaultName={repositoryName(project.slug)}
+          repo={repo}
+          githubState={githubState}
+          owners={owners}
+          canWrite={ctx.canWrite}
+          hasPlan={!!project.setup_plan}
+        />
+      </section>
       <TabSection
         title="Connected infrastructure"
         intro="Everything Magic has created for this website, in your own accounts."
@@ -36,7 +104,7 @@ export default async function InfrastructurePage({ params }: { params: Promise<{
         ]}
         emptyTitle="Nothing created yet"
         emptyBody="Your repository, hosting project and database appear here as Magic creates them."
-        aside={<StageNote stage="GitHub: Stage 3 · Vercel: Stage 4 · Supabase: Stage 5">Each platform is switched on in turn. Magic records every resource the moment it's created, so a retry never makes a duplicate.</StageNote>}
+        aside={<StageNote stage="Vercel: Stage 4 · Supabase: Stage 5">Each platform is switched on in turn. Magic records every resource the moment it's created, so a retry never makes a duplicate.</StageNote>}
       />
       <TabSection
         title="Settings and keys"

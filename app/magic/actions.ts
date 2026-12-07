@@ -22,6 +22,13 @@ import {
   type ProjectRow,
 } from "@/lib/magic/server/projects";
 import { audit } from "@/lib/magic/server/audit";
+import {
+  createProjectRepository,
+  detachRepository,
+  disconnectGithub,
+  linkRepository,
+  type RepositoryInfo,
+} from "@/lib/magic/server/github";
 import { detectDnsProvider, type DnsDetection } from "@/lib/magic/dns/detect";
 import { safeErrorMessage } from "@/lib/magic/redact";
 import type { OnboardingStepId } from "@/lib/magic/requirements";
@@ -289,4 +296,50 @@ export async function testClaudeConnection(): Promise<Result<ConnectionCheck[]>>
       : "Not yet. Add the connector in Claude, then approve it.",
   });
   return { ok: true, data: checks };
+}
+
+// ── GitHub (Stage 3) ────────────────────────────────────────────────────────
+
+/** Disconnect Magic from GitHub. Revokes Magic's token; repositories are untouched. */
+export async function disconnectGithubAction(): Promise<void> {
+  const ctx = await getMagicContextForAction();
+  if (!ctx) redirect("/magic/sign-in?next=/magic/connect");
+  if (ctx.canWrite) await disconnectGithub(ctx.accountId, ctx.user.id);
+  revalidatePath("/magic/connect");
+  redirect("/magic/connect?github=disconnected");
+}
+
+const repoFormSchema = z.object({
+  owner: z.string().trim().max(39).optional(),
+  name: z.string().trim().min(1, "Give the repository a name.").max(100),
+});
+
+export async function createRepositoryAction(projectId: string, input: { owner?: string; name: string }): Promise<Result<RepositoryInfo>> {
+  return withActor(async (actor, ctx) => {
+    const parsed = repoFormSchema.safeParse(input);
+    if (!parsed.success) throw new MagicError("validation", parsed.error.issues[0]?.message ?? "Check the repository name.");
+    if (!(await checkRateLimits([{ key: `magic-repo-create:${ctx.accountId}`, limit: 10, windowSeconds: 3600 }]))) {
+      throw new MagicError("limit_reached", "You've created a lot of repositories in the last hour. Please wait a little.");
+    }
+    const repo = await createProjectRepository(actor, String(projectId), { owner: parsed.data.owner || undefined, name: parsed.data.name });
+    revalidatePath(`/magic/projects/${projectId}/infrastructure`);
+    revalidatePath(`/magic/projects/${projectId}`);
+    return repo;
+  });
+}
+
+export async function linkRepositoryAction(projectId: string, fullName: string): Promise<Result<RepositoryInfo>> {
+  return withActor(async (actor) => {
+    const repo = await linkRepository(actor, String(projectId), String(fullName ?? "").slice(0, 150));
+    revalidatePath(`/magic/projects/${projectId}/infrastructure`);
+    return repo;
+  });
+}
+
+export async function detachRepositoryAction(projectId: string): Promise<Result<true>> {
+  return withActor(async (actor) => {
+    await detachRepository(actor, String(projectId));
+    revalidatePath(`/magic/projects/${projectId}/infrastructure`);
+    return true as const;
+  });
 }
