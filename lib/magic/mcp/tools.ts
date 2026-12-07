@@ -1,0 +1,473 @@
+// Magic Setup MCP tools: Stage 2 onboarding, projects and DNS detection.
+//
+// Each tool is a thin adapter over the same service functions the website
+// uses (lib/magic/server/projects.ts), so Claude and the dashboard share one
+// onboarding state. Nothing here creates infrastructure: tools that would
+// arrive in later stages are simply not listed (see catalog.ts).
+
+import "server-only";
+import { z } from "zod";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { checkRateLimit } from "@/lib/auth/rate-limit";
+import { detectDnsProvider } from "../dns/detect";
+import { normalizeHostname, DOMAIN_WORKFLOW_COPY } from "../domains";
+import {
+  ONBOARDING_STEPS,
+  SITE_TYPES,
+  nextUnansweredStep,
+  suggestedAccountsAnswer,
+  stepIndex,
+  type OnboardingStepId,
+  type Requirements,
+} from "../requirements";
+import { CORE_PROVIDER_IDS, getProviderInfo, type MagicProviderId } from "../config/providers";
+import { providerActivation } from "../providers/registry";
+import {
+  MagicError,
+  getProject,
+  getProjectContext,
+  listProjects,
+  startOnboarding,
+  updateProjectContext,
+  updateRequirements,
+  contextPatchSchema,
+  type Actor,
+  type ProjectRow,
+} from "../server/projects";
+import { MAGIC_MCP_LIVE_STAGE, MAGIC_TOOLS } from "./catalog";
+import { ToolError, type ToolDef, type ToolOutput } from "./jsonrpc";
+
+export type McpContext = {
+  actor: Actor & { supabase: SupabaseClient };
+  origin: string;
+};
+
+type Tool = ToolDef<McpContext>;
+
+// ── Shared shapes ───────────────────────────────────────────────────────────
+
+const STATUS_LABEL: Record<ProjectRow["status"], string> = {
+  onboarding: "Answering questions",
+  planned: "Ready to set up",
+  provisioning: "Being set up",
+  active: "Live",
+  attention: "Needs attention",
+  paused: "Paused",
+  archived: "Archived",
+};
+
+const projectId = z.uuid().describe("The website's id, from magic_list_projects or magic_start.");
+const yesNoUnsure = z.enum(["yes", "no", "unsure"]);
+
+function projectSummary(p: ProjectRow, origin: string) {
+  return {
+    id: p.id,
+    name: p.name,
+    status: p.status,
+    statusLabel: STATUS_LABEL[p.status],
+    siteType: p.site_type,
+    onboardingStep: p.onboarding_step,
+    liveUrl: p.live_url,
+    primaryDomain: p.primary_domain,
+    dashboardUrl: `${origin}/magic/projects/${p.id}`,
+    updatedAt: p.updated_at,
+  };
+}
+
+const STEP_FIELDS: Record<OnboardingStepId, string[]> = {
+  site_type: ["siteType"],
+  name: ["name"],
+  description: ["description"],
+  domain: ["hasDomain", "domain"],
+  accounts: ["needsAccounts"],
+  email: ["needsEmail"],
+  payments: ["needsPayments"],
+  review: [],
+};
+
+function choicesFor(step: OnboardingStepId, r: Requirements) {
+  switch (step) {
+    case "site_type":
+      return SITE_TYPES.map((s) => ({ value: s.id, label: s.label, hint: s.hint }));
+    case "domain":
+      return [
+        { value: "yes", label: "Yes, I own one", hint: "Also send `domain`, e.g. mybakery.com" },
+        { value: "no", label: "No, not yet", hint: "The site starts on a free .vercel.app address" },
+        { value: "unsure", label: "Not sure", hint: "Treated as no for now" },
+      ];
+    case "accounts":
+    case "email":
+    case "payments": {
+      const suggested = step === "accounts" ? suggestedAccountsAnswer(r.siteType) : undefined;
+      return (["yes", "no", "unsure"] as const).map((v) => ({
+        value: v,
+        label: v === "yes" ? "Yes" : v === "no" ? "No" : "Not sure yet",
+        ...(suggested === v ? { suggested: true } : {}),
+      }));
+    }
+    default:
+      return null;
+  }
+}
+
+function onboardingState(p: ProjectRow, origin: string) {
+  const step = p.status === "onboarding" || p.status === "planned" ? nextUnansweredStep(p.requirements) : "review";
+  const def = ONBOARDING_STEPS[stepIndex(step)];
+  const total = ONBOARDING_STEPS.length - 1;
+  return {
+    project: projectSummary(p, origin),
+    complete: step === "review",
+    progress: { answered: Math.min(stepIndex(step), total), of: total },
+    currentQuestion:
+      step === "review"
+        ? null
+        : { step, question: def.question, help: def.help, answerFields: STEP_FIELDS[step], choices: choicesFor(step, p.requirements) },
+    answers: p.requirements,
+    setupPlan: p.setup_plan,
+  };
+}
+
+function onboardingText(state: ReturnType<typeof onboardingState>): string {
+  const q = state.currentQuestion;
+  if (!q) {
+    return [
+      `All questions for “${state.project.name}” are answered. Call magic_plan_setup to show the user what Magic recommends.`,
+      `They can also review it at ${state.project.dashboardUrl}.`,
+    ].join("\n");
+  }
+  const lines = [
+    `Website: ${state.project.name} (${state.progress.answered}/${state.progress.of} questions answered).`,
+    `Ask the user, in your own friendly words: “${q.question}” ${q.help}`,
+  ];
+  if (q.choices) lines.push(`Choices: ${q.choices.map((c) => `${c.label} (${c.value})${"suggested" in c ? " [suggested]" : ""}`).join(", ")}.`);
+  lines.push(`Save the answer with magic_update_requirements using ${q.answerFields.join(" / ")}. Ask one question at a time.`);
+  return lines.join("\n");
+}
+
+async function resolveProject(ctx: McpContext, id: string | undefined): Promise<ProjectRow> {
+  if (id) return getProject(ctx.actor, id);
+  const projects = await listProjects(ctx.actor);
+  const pick = projects.find((p) => p.status === "onboarding") ?? projects.find((p) => p.status === "planned") ?? projects[0];
+  if (!pick) throw new ToolError("There are no websites yet. Call magic_start to begin setting one up.");
+  return pick;
+}
+
+// ── Tools ───────────────────────────────────────────────────────────────────
+
+const magicStart: Tool = {
+  name: "magic_start",
+  title: "Run Magic: start a website",
+  description:
+    "Start setting up a new website, or resume the one the user was already setting up. Use when the user says “Run Magic” or wants to build a website. Returns the next question to ask. Creates nothing outside Magic.",
+  input: z.object({
+    startNew: z.boolean().optional().describe("Start a brand-new website even if one is half set up. Default false."),
+  }),
+  scope: "magic:write",
+  readOnly: false,
+  handler: async (args: { startNew?: boolean }, ctx) => {
+    const { project, resumed } = await startOnboarding(ctx.actor, { forceNew: args.startNew });
+    const state = onboardingState(project, ctx.origin);
+    const lead = resumed
+      ? `Resuming “${project.name}”, which the user had already started.`
+      : "Started a new website. Nothing has been created on GitHub, Vercel or anywhere else yet.";
+    return { text: `${lead}\n${onboardingText(state)}`, data: { resumed, ...state } };
+  },
+};
+
+const getOnboardingStatus: Tool = {
+  name: "magic_get_onboarding_status",
+  title: "Onboarding status",
+  description: "Show where the user is in setting up a website: answers so far and the next question. Omit projectId to use the website currently being set up.",
+  input: z.object({ projectId: projectId.optional() }),
+  scope: "magic:read",
+  readOnly: true,
+  handler: async (args: { projectId?: string }, ctx) => {
+    const state = onboardingState(await resolveProject(ctx, args.projectId), ctx.origin);
+    return { text: onboardingText(state), data: state };
+  },
+};
+
+const updateRequirementsTool: Tool = {
+  name: "magic_update_requirements",
+  title: "Save setup answers",
+  description:
+    "Save one or more of the user's answers about the website. Only send what the user actually said. When every question is answered, Magic works out the setup plan.",
+  input: z.object({
+    projectId,
+    answers: z
+      .object({
+        siteType: z.enum(SITE_TYPES.map((s) => s.id) as [string, ...string[]]).optional(),
+        name: z.string().max(80).optional(),
+        description: z.string().max(1000).optional(),
+        hasDomain: yesNoUnsure.optional(),
+        domain: z.string().max(300).optional().describe("Only when hasDomain is yes, e.g. mybakery.com"),
+        needsAccounts: yesNoUnsure.optional(),
+        needsEmail: yesNoUnsure.optional(),
+        needsPayments: yesNoUnsure.optional(),
+      })
+      .strict(),
+  }),
+  scope: "magic:write",
+  readOnly: false,
+  handler: async (args: { projectId: string; answers: Record<string, unknown> }, ctx) => {
+    if (Object.keys(args.answers).length === 0) throw new ToolError("Send at least one answer.");
+    const project = await updateRequirements(ctx.actor, args.projectId, args.answers);
+    const state = onboardingState(project, ctx.origin);
+    const text = state.complete
+      ? `Saved. Every question is answered and the setup plan is ready.\n${(project.setup_plan?.summary ?? []).map((s) => `• ${s}`).join("\n")}\nShow this to the user. Nothing has been created yet.`
+      : `Saved.\n${onboardingText(state)}`;
+    return { text, data: state };
+  },
+};
+
+const getConnectionLinks: Tool = {
+  name: "magic_get_connection_links",
+  title: "Accounts to connect",
+  description:
+    "List the platform accounts (GitHub, Vercel, Supabase, Resend, optionally Stripe) this website needs, whether each is connected, and where the user connects them.",
+  input: z.object({ projectId: projectId.optional() }),
+  scope: "magic:read",
+  readOnly: true,
+  handler: async (args: { projectId?: string }, ctx) => {
+    const projects = args.projectId ? [await getProject(ctx.actor, args.projectId)] : await listProjects(ctx.actor);
+    const plan = projects.find((p) => p.setup_plan)?.setup_plan;
+    const services: { provider: MagicProviderId; necessity: string; reason: string }[] = plan
+      ? plan.services.filter((s) => s.necessity !== "not_needed")
+      : CORE_PROVIDER_IDS.map((p) => ({ provider: p, necessity: "required", reason: "Part of every Magic website." }));
+    const { data: conns } = await ctx.actor.supabase
+      .from("magic_provider_connections")
+      .select("provider, status, external_account_name")
+      .eq("account_id", ctx.actor.accountId);
+    const connectUrl = `${ctx.origin}/magic/connect`;
+    const rows = services.map((s) => {
+      const info = getProviderInfo(s.provider);
+      const conn = (conns ?? []).find((c) => c.provider === s.provider && c.status === "connected");
+      const available = providerActivation(s.provider).status === "available";
+      return {
+        provider: s.provider,
+        name: info?.name ?? s.provider,
+        whatItDoes: info?.plainEnglish ?? "",
+        necessity: s.necessity,
+        reason: s.reason,
+        connected: !!conn,
+        connectedAs: conn?.external_account_name ?? null,
+        canConnectNow: available,
+        connectUrl: available ? connectUrl : null,
+      };
+    });
+    const anyAvailable = rows.some((r) => r.canConnectNow);
+    const text = [
+      ...rows.map(
+        (r) =>
+          `• ${r.name} (${r.necessity}): ${r.connected ? `connected${r.connectedAs ? ` as ${r.connectedAs}` : ""}` : r.canConnectNow ? "not connected yet" : "connecting opens soon"}. ${r.reason}`
+      ),
+      anyAvailable
+        ? `The user connects accounts at ${connectUrl}. Each opens the platform's own sign-in; Magic never asks for passwords or keys in chat.`
+        : "Connecting accounts isn't switched on in Magic Setup yet. Tell the user honestly that this is the next step of early access; their answers are saved.",
+    ].join("\n");
+    return { text, data: { services: rows, connectPage: connectUrl } };
+  },
+};
+
+const listProjectsTool: Tool = {
+  name: "magic_list_projects",
+  title: "Magic Status: list websites",
+  description: "List the user's websites and their status. Use for “Magic Status”.",
+  input: z.object({ includeArchived: z.boolean().optional() }),
+  scope: "magic:read",
+  readOnly: true,
+  handler: async (args: { includeArchived?: boolean }, ctx) => {
+    const projects = await listProjects(ctx.actor, { includeArchived: args.includeArchived });
+    const rows = projects.map((p) => projectSummary(p, ctx.origin));
+    const text = rows.length
+      ? rows.map((r) => `• ${r.name}: ${r.statusLabel}${r.liveUrl ? ` (${r.liveUrl})` : ""} [id ${r.id}]`).join("\n")
+      : "No websites yet. Say “Run Magic” to start one.";
+    return {
+      text,
+      data: { projects: rows, plan: { name: ctx.actor.plan.name, maxWebsites: ctx.actor.plan.maxProjects } },
+    };
+  },
+};
+
+const createProject: Tool = {
+  name: "magic_create_project",
+  title: "Create a website",
+  description: "Create a new website project (always new, unlike magic_start which resumes). Respects the plan's website limit.",
+  input: z.object({ name: z.string().trim().min(1).max(80).optional() }),
+  scope: "magic:write",
+  readOnly: false,
+  handler: async (args: { name?: string }, ctx) => {
+    let { project } = await startOnboarding(ctx.actor, { forceNew: true });
+    if (args.name) project = await updateRequirements(ctx.actor, project.id, { name: args.name });
+    const state = onboardingState(project, ctx.origin);
+    return { text: `Created “${project.name}”.\n${onboardingText(state)}`, data: state };
+  },
+};
+
+const getProjectTool: Tool = {
+  name: "magic_get_project",
+  title: "Website details",
+  description: "Get one website's details, answers and setup plan.",
+  input: z.object({ projectId }),
+  scope: "magic:read",
+  readOnly: true,
+  handler: async (args: { projectId: string }, ctx) => {
+    const p = await getProject(ctx.actor, args.projectId);
+    const data = { ...projectSummary(p, ctx.origin), description: p.description, answers: p.requirements, setupPlan: p.setup_plan, domainWorkflow: p.domain_workflow };
+    return { text: `${p.name}: ${STATUS_LABEL[p.status]}. ${p.description ?? ""}`.trim(), data };
+  },
+};
+
+const getProjectContextTool: Tool = {
+  name: "magic_get_project_context",
+  title: "Magic Context: load a website",
+  description:
+    "Load everything needed to keep working on a website: summary, architecture, decisions, known issues, outstanding tasks and recent activity. Use for “Magic Context”, or at the start of a new chat about an existing website.",
+  input: z.object({ projectId }),
+  scope: "magic:read",
+  readOnly: true,
+  handler: async (args: { projectId: string }, ctx) => {
+    const p = await getProject(ctx.actor, args.projectId);
+    const context = await getProjectContext(ctx.actor, p.id);
+    const { data: activity } = await ctx.actor.supabase
+      .from("magic_operation_logs")
+      .select("action, summary, actor_type, outcome, created_at")
+      .eq("account_id", ctx.actor.accountId)
+      .eq("project_id", p.id)
+      .order("created_at", { ascending: false })
+      .limit(15);
+    const lines = [
+      `${p.name}: ${STATUS_LABEL[p.status]}.`,
+      context?.summary ? `Summary: ${context.summary}` : null,
+      context?.outstanding_tasks?.length ? `Outstanding tasks: ${(context.outstanding_tasks as { text?: string }[]).map((t) => t.text ?? String(t)).join("; ")}` : null,
+      context?.known_issues?.length ? `Known issues: ${(context.known_issues as { text?: string }[]).map((t) => t.text ?? String(t)).join("; ")}` : null,
+    ].filter(Boolean);
+    return {
+      text: lines.join("\n"),
+      data: { project: projectSummary(p, ctx.origin), answers: p.requirements, setupPlan: p.setup_plan, context, recentActivity: activity ?? [] },
+    };
+  },
+};
+
+const getArchitecture: Tool = {
+  name: "magic_get_project_architecture",
+  title: "Magic Explain: architecture",
+  description: "Explain, in plain English, how a website is (or will be) put together: which service does what, and how its address works. Use for “Magic Explain”.",
+  input: z.object({ projectId }),
+  scope: "magic:read",
+  readOnly: true,
+  handler: async (args: { projectId: string }, ctx) => {
+    const p = await getProject(ctx.actor, args.projectId);
+    const plan = p.setup_plan;
+    if (!plan) {
+      throw new ToolError(`“${p.name}” doesn't have a plan yet: some setup questions are unanswered. Call magic_get_onboarding_status to continue.`);
+    }
+    const services = plan.services
+      .filter((s) => s.necessity !== "not_needed")
+      .map((s) => ({ provider: s.provider, name: getProviderInfo(s.provider)?.name ?? s.provider, role: getProviderInfo(s.provider)?.plainEnglish ?? "", necessity: s.necessity, reason: s.reason }));
+    const domain = DOMAIN_WORKFLOW_COPY[plan.domainWorkflow];
+    const text = [
+      `${p.name} uses the “${plan.templateLabel}” starter.`,
+      ...services.map((s) => `• ${s.name}: ${s.role} (${s.necessity}) ${s.reason}`),
+      `Web address: ${domain.label}. ${domain.plain}`,
+      p.status === "planned" || p.status === "onboarding" ? "This is the plan. Nothing has been created yet." : null,
+    ]
+      .filter(Boolean)
+      .join("\n");
+    return { text, data: { template: plan.template, templateLabel: plan.templateLabel, features: plan.features, services, domainWorkflow: plan.domainWorkflow, domain: plan.domain } };
+  },
+};
+
+const updateContextTool: Tool = {
+  name: "magic_update_project_context",
+  title: "Record project notes",
+  description:
+    "Record decisions, known issues and outstanding tasks for a website so future chats can pick up where this one left off. Appends; use completeTasks / resolveKnownIssues with the exact text to remove items.",
+  input: z.object({ projectId }).extend(contextPatchSchema.shape).strict(),
+  scope: "magic:write",
+  readOnly: false,
+  handler: async (args: { projectId: string } & Record<string, unknown>, ctx) => {
+    const { projectId: id, ...patch } = args;
+    const context = await updateProjectContext(ctx.actor, id, patch);
+    return { text: `Saved. Notes are now at version ${context.version}.`, data: { context } };
+  },
+};
+
+const planSetup: Tool = {
+  name: "magic_plan_setup",
+  title: "Show the setup plan",
+  description:
+    "Show which accounts and services the website needs, why, and what they may cost. Read-only: it never creates anything. If questions are still unanswered, says which.",
+  input: z.object({ projectId: projectId.optional() }),
+  scope: "magic:read",
+  readOnly: true,
+  handler: async (args: { projectId?: string }, ctx) => {
+    const p = await resolveProject(ctx, args.projectId);
+    if (!p.setup_plan) {
+      const state = onboardingState(p, ctx.origin);
+      return { text: `The plan isn't ready: some questions are unanswered.\n${onboardingText(state)}`, data: { ready: false, ...state } };
+    }
+    const plan = p.setup_plan;
+    const text = [
+      `Setup plan for ${p.name} (${plan.templateLabel}):`,
+      ...plan.summary.map((s) => `• ${s}`),
+      ...(plan.costNotes.length ? ["Costs:", ...plan.costNotes.map((c) => `• ${c}`)] : []),
+      "Nothing has been created yet. Creating the accounts and website from this plan arrives in a later stage of Magic Setup; the user can review the plan at " +
+        `${ctx.origin}/magic/projects/${p.id}.`,
+    ].join("\n");
+    return { text, data: { ready: true, project: projectSummary(p, ctx.origin), plan, liveStage: MAGIC_MCP_LIVE_STAGE } };
+  },
+};
+
+const detectDns: Tool = {
+  name: "magic_detect_dns_provider",
+  title: "Where is a domain's DNS?",
+  description:
+    "Look up where a domain's DNS is hosted today (e.g. GoDaddy, Namecheap, Vercel) using public DNS. Read-only; changes nothing. Use when the user says they own a domain.",
+  input: z.object({ domain: z.string().min(3).max(300).describe("e.g. mybakery.com") }),
+  scope: "magic:read",
+  readOnly: true,
+  openWorld: true,
+  timeoutMs: 15_000,
+  handler: async (args: { domain: string }, ctx) => {
+    const host = normalizeHostname(args.domain);
+    if (!host) throw new ToolError("That doesn't look like a domain name, e.g. mybakery.com.");
+    if (!(await checkRateLimit(`magic-dns-detect:${ctx.actor.accountId}`, 20, 600))) {
+      throw new ToolError("Too many domain lookups in the last few minutes. Try again shortly.");
+    }
+    const result = await detectDnsProvider(host);
+    return { text: result.summary, data: result as unknown as Record<string, unknown> };
+  },
+};
+
+const IMPLEMENTED: Tool[] = [
+  magicStart,
+  getOnboardingStatus,
+  updateRequirementsTool,
+  getConnectionLinks,
+  listProjectsTool,
+  createProject,
+  getProjectTool,
+  getProjectContextTool,
+  getArchitecture,
+  updateContextTool,
+  planSetup,
+  detectDns,
+];
+
+/** Tools Claude sees: implemented AND live at the current stage per the catalogue. */
+export function liveTools(): Tool[] {
+  const live = new Set(MAGIC_TOOLS.filter((t) => t.stage <= MAGIC_MCP_LIVE_STAGE).map((t) => t.name));
+  return IMPLEMENTED.filter((t) => live.has(t.name));
+}
+
+export const IMPLEMENTED_TOOL_NAMES = IMPLEMENTED.map((t) => t.name);
+
+/** Model-facing message for domain errors. */
+export function explainError(e: unknown): string | null {
+  if (e instanceof MagicError && e.code !== "internal") return e.message;
+  if (e instanceof MagicError) return `${e.message} Nothing else was changed.`;
+  return null;
+}
+
+export type { ToolOutput };

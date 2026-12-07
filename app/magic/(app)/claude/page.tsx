@@ -2,24 +2,37 @@ import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { requireMagicContext } from "@/lib/magic/server/context";
 import { MAGIC_COMMANDS, MAGIC_TOOLS, MAGIC_MCP_LIVE_STAGE } from "@/lib/magic/mcp/catalog";
+import { originFromHeaders } from "@/lib/magic/mcp/http";
+import { resourceUrl } from "@/lib/magic/mcp/oauth";
 import { CopyButton } from "../../_components/CopyButton";
+import { formatDate } from "../../_components/status";
+import { TestConnection } from "./TestConnection";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Add Magic to Claude" };
 
+// The same origin rule the OAuth server uses, so the URL shown here is exactly
+// the `resource` Claude's tokens are issued for.
 async function endpointUrl(): Promise<string> {
-  const site = process.env.NEXT_PUBLIC_SITE_URL;
-  if (site) return `${site.replace(/\/+$/, "")}/api/magic/mcp`;
-  const h = await headers();
-  const host = h.get("host") ?? "guestlistsocial.com";
-  const proto = h.get("x-forwarded-proto") ?? "https";
-  return `${proto}://${host}/api/magic/mcp`;
+  return resourceUrl(originFromHeaders(await headers()));
 }
 
 export default async function ClaudePage() {
   const ctx = await requireMagicContext("/magic/claude");
   const endpoint = await endpointUrl();
   const live = MAGIC_MCP_LIVE_STAGE >= 2;
+  const { data: grants } = await ctx.supabase
+    .from("magic_mcp_grants")
+    .select("id, client_name, last_used_at, created_at")
+    .eq("account_id", ctx.accountId)
+    .is("revoked_at", null)
+    .order("created_at", { ascending: false });
+  const lastUsed = (grants ?? [])
+    .map((g) => g.last_used_at as string | null)
+    .filter((d): d is string => !!d)
+    .sort()
+    .pop();
+  const connected = (grants ?? []).length > 0;
   const families = Array.from(new Set(MAGIC_TOOLS.map((t) => t.family)));
 
   return (
@@ -29,7 +42,13 @@ export default async function ClaudePage() {
           <h1>Add Magic Setup to Claude</h1>
           <p>Connect once, then just talk to Claude. Magic does the setup work behind the scenes.</p>
         </div>
-        {live ? <span className="mg-badge ok">Connector available</span> : <span className="mg-badge warn">Switching on soon</span>}
+        {!live ? (
+          <span className="mg-badge warn">Switching on soon</span>
+        ) : connected ? (
+          <span className="mg-badge ok">Connected</span>
+        ) : (
+          <span className="mg-badge">Not connected yet</span>
+        )}
       </div>
 
       {!live && (
@@ -66,10 +85,21 @@ export default async function ClaudePage() {
                 <tr>
                   <td className="mg-muted">Status</td>
                   <td>
-                    {live ? <span className="mg-badge">Not connected yet</span> : <span className="mg-badge">Not available yet</span>}{" "}
-                    <button type="button" className="mg-btn mg-btn-sm" disabled aria-disabled="true" style={{ marginLeft: 8 }}>
-                      Test connection
-                    </button>
+                    {!live ? (
+                      <span className="mg-badge">Not available yet</span>
+                    ) : connected ? (
+                      <span>
+                        <span className="mg-badge ok">Connected</span>{" "}
+                        <span className="mg-faint">{lastUsed ? `Last used ${formatDate(lastUsed)}` : "Approved, not used yet"}</span>
+                      </span>
+                    ) : (
+                      <span className="mg-badge">Not connected yet</span>
+                    )}
+                    {live && (
+                      <div style={{ marginTop: 10 }}>
+                        <TestConnection />
+                      </div>
+                    )}
                   </td>
                 </tr>
               </tbody>
@@ -114,6 +144,11 @@ export default async function ClaudePage() {
             <p>Make sure Magic Setup is switched on in the chat&apos;s tools menu, then say “Run Magic” or “Magic Status”.</p>
             <h3>Claude says it can&apos;t see a website</h3>
             <p>Claude only sees websites in the workspace you approved. Disconnect and reconnect to choose another.</p>
+            <h3>Claude asks you to reconnect</h3>
+            <p>
+              Claude&apos;s access renews itself automatically. If you disconnected it in Settings, or haven&apos;t used it for 30
+              days, connect again from Claude&apos;s Connectors settings.
+            </p>
           </section>
         </div>
 
@@ -136,7 +171,9 @@ export default async function ClaudePage() {
             <section className="mg-panel">
               <div className="mg-panel-head">
                 <h2>Tools</h2>
-                <span className="mg-faint">{MAGIC_TOOLS.length} planned</span>
+                <span className="mg-faint">
+                  {MAGIC_TOOLS.filter((t) => t.stage <= MAGIC_MCP_LIVE_STAGE).length} live of {MAGIC_TOOLS.length}
+                </span>
               </div>
               <ul className="mg-list">
                 {families.map((f) => (

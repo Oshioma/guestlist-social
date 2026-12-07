@@ -17,6 +17,7 @@ const SECRET_PATTERNS: RegExp[] = [
   /\bsbp_[A-Za-z0-9]{20,}\b/g, // Supabase personal access tokens
   /\bsb_secret_[A-Za-z0-9_-]{10,}\b/g, // Supabase secret keys
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, // JWTs (incl. legacy service_role)
+  /\bmgc_(at|rt|ac|cs)_[A-Za-z0-9_-]{16,}/g, // Magic's own MCP OAuth tokens
   /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
   /\b(postgres(ql)?):\/\/[^\s:@/]+:[^\s@/]+@/gi, // connection strings with passwords

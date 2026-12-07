@@ -3,6 +3,8 @@ import { requireMagicContext } from "@/lib/magic/server/context";
 import { WorkspaceName } from "./WorkspaceName";
 import { DeleteWorkspace } from "./DeleteWorkspace";
 import { ModeToggle } from "../../_components/ModeToggle";
+import { formatDate } from "../../_components/status";
+import { disconnectApp } from "../../actions";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Settings" };
@@ -14,6 +16,13 @@ export default async function SettingsPage() {
     .select("user_id, role, created_at")
     .eq("account_id", ctx.accountId)
     .order("created_at", { ascending: true });
+  // RLS: a user only sees their own grants (magic_mcp_grants_own_select).
+  const { data: apps } = await ctx.supabase
+    .from("magic_mcp_grants")
+    .select("id, client_name, redirect_host, scope, created_at, last_used_at")
+    .eq("account_id", ctx.accountId)
+    .is("revoked_at", null)
+    .order("created_at", { ascending: false });
 
   return (
     <div className="mg-narrow mg-stack" style={{ maxWidth: 760 }}>
@@ -67,6 +76,47 @@ export default async function SettingsPage() {
         <p className="mg-panel-pad mg-faint" style={{ borderTop: "1px solid var(--line)" }}>
           Inviting teammates is part of the Agency plan and arrives with billing.
         </p>
+      </section>
+
+      <section className="mg-panel">
+        <div className="mg-panel-head">
+          <h2>Connected apps</h2>
+          <a href="/magic/claude" className="mg-faint">
+            Connect Claude
+          </a>
+        </div>
+        {(apps ?? []).length === 0 ? (
+          <p className="mg-panel-pad mg-faint">
+            Nothing is connected. When you add Magic Setup to Claude and approve it, it appears here.
+          </p>
+        ) : (
+          <ul className="mg-list">
+            {(apps ?? []).map((a) => {
+              const claude = a.redirect_host === "claude.ai" || a.redirect_host === "claude.com";
+              const name = claude ? "Claude" : `“${a.client_name as string}” (unverified app)`;
+              return (
+                <li key={a.id as string} className="mg-spread" style={{ gap: 12 }}>
+                  <span>
+                    <strong style={{ fontSize: 14 }}>{name}</strong>
+                    <span className="mg-faint" style={{ display: "block" }}>
+                      {(a.scope as string).includes("magic:write") ? "Can view and update your websites" : "View only"} ·
+                      connected {formatDate(a.created_at as string)} ·{" "}
+                      {a.last_used_at ? `last used ${formatDate(a.last_used_at as string)}` : "not used yet"}
+                      {ctx.mode === "advanced" && ` · returns to ${a.redirect_host as string}`}
+                    </span>
+                  </span>
+                  <form action={disconnectApp}>
+                    <input type="hidden" name="grantId" value={a.id as string} />
+                    <input type="hidden" name="clientName" value={name} />
+                    <button type="submit" className="mg-btn mg-btn-sm">
+                      Disconnect
+                    </button>
+                  </form>
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </section>
 
       <section className="mg-panel mg-panel-pad mg-stack">

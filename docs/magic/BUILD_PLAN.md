@@ -13,7 +13,7 @@ account.**
 | # | Stage | Scope | Operator prerequisites |
 |---|---|---|---|
 | 1 | **Foundation** | Audit, architecture, schema + RLS, landing page, Magic auth, dashboard, onboarding (shared state), project pages, docs, unit + RLS tests | Apply migration; set `MAGIC_SIGNUP_ENABLED`, `MAGIC_ENCRYPTION_KEY`; add yourself to `magic_platform_admins` |
-| 2 | **MCP server** | `/api/magic/mcp` (Streamable HTTP, 2025-11-25), OAuth 2.1 AS (PKCE, CIMD + DCR, RFC 9728/8414), consent screen, token tables, onboarding/project tools, connection test on `/magic/claude` | none (Claude needs no registration) |
+| 2 | **MCP server** | `/api/magic/mcp` (Streamable HTTP, 2025-11-25), OAuth 2.1 AS (PKCE S256, DCR; CIMD deferred; RFC 9728/8414/8707/7009), consent screen, connected-apps revoke, token tables, onboarding/project tools, connection test on `/magic/claude` | none (Claude needs no registration) |
 | 3 | **GitHub** | GitHub App, user tokens + refresh, OAuth state/PKCE, private repo creation, starter push (single tree commit), docs files, existing repos, webhook verification | Create GitHub App (precise steps in `registry.ts` / admin page) |
 | 4 | **Vercel** | Integration install + 1 h token minting, project create + Git link, env vars, real deployment + polling, logs, live URL, rollback (approval), **workflow A** | Create Vercel Integration. Customer: install Vercel's GitHub App (manual, verified) |
 | 5 | **Supabase** | OAuth, org pick, region, free-project limit check + cost disclosure + approval, provisioning poll, keys → Vercel env, migrations, auth URLs, RLS, end-to-end signup/login test | Register Supabase OAuth app |
