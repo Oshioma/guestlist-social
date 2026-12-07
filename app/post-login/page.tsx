@@ -19,6 +19,8 @@ import { redirect } from "next/navigation";
 import { getViewer } from "../admin-panel/lib/viewer";
 import { getProoferAccess } from "@/lib/auth/permissions";
 import { isSafeInternalPath } from "@/lib/auth/next";
+import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 
 export const dynamic = "force-dynamic";
 
@@ -44,6 +46,13 @@ export default async function PostLoginPage({
   searchParams: Promise<{ next?: string }>;
 }) {
   const { next } = await searchParams;
+
+  // Magic Setup (/magic) has its own account model and gates its own pages, so
+  // a validated /magic destination is honoured for any signed-in user.
+  if (isSafeInternalPath(next) && (next === "/magic" || next.startsWith("/magic/"))) {
+    redirect(next);
+  }
+
   const viewer = await getViewer();
 
   // Agency staff (admin) — honor validated `next`, otherwise the default. On the
@@ -72,9 +81,34 @@ export default async function PostLoginPage({
     redirect(`/portal/${viewer.clientId}`);
   }
 
+  // A Magic Setup customer (no Guestlist role, team or client link) lands in
+  // their Magic dashboard instead of being bounced as unauthorised.
+  if (await hasMagicAccount()) {
+    redirect("/magic/dashboard");
+  }
+
   // Authenticated but admitted to nothing (no user_roles row, no team poster
   // role, no client account). Send them back to sign-in *with a reason* rather
   // than a bare bounce that's indistinguishable from a wrong password — this is
   // the same signal middleware uses for an unadmitted session.
   redirect("/sign-in?error=not-authorized");
+}
+
+// True when the signed-in user belongs to a Magic Setup account. Keyed to the
+// session user's id; fails closed (false) on any error.
+async function hasMagicAccount(): Promise<boolean> {
+  try {
+    const supabase = await createClient();
+    const { data } = await supabase.auth.getUser();
+    if (!data.user) return false;
+    const { data: row } = await createAdminClient()
+      .from("magic_memberships")
+      .select("account_id")
+      .eq("user_id", data.user.id)
+      .limit(1)
+      .maybeSingle();
+    return !!row;
+  } catch {
+    return false;
+  }
 }

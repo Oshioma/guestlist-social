@@ -1,0 +1,171 @@
+import { notFound } from "next/navigation";
+import type { Metadata } from "next";
+import { requireMagicContext, isMagicPlatformAdmin } from "@/lib/magic/server/context";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { allProviderActivations } from "@/lib/magic/providers/registry";
+import { encryptionConfigured } from "@/lib/magic/crypto";
+import { magicSignupEnabled } from "@/lib/magic/server/flags";
+import { MAGIC_MCP_LIVE_STAGE } from "@/lib/magic/mcp/catalog";
+import { formatDate } from "../../_components/status";
+
+export const dynamic = "force-dynamic";
+export const metadata: Metadata = { title: "Admin", robots: { index: false } };
+
+// Platform administration. Restricted to magic_platform_admins (404 for
+// everyone else, without revealing that the page exists). Shows aggregate
+// metrics only. It never selects credentials, and customer-identifying detail
+// is limited to what support needs.
+
+async function countBy(table: string, column: string): Promise<Record<string, number>> {
+  const admin = createAdminClient();
+  const { data } = await admin.from(table).select(column).limit(10000);
+  const out: Record<string, number> = {};
+  for (const r of (data ?? []) as unknown as Record<string, string>[]) {
+    const k = r[column] ?? "unknown";
+    out[k] = (out[k] ?? 0) + 1;
+  }
+  return out;
+}
+
+function Counts({ data }: { data: Record<string, number> }) {
+  const entries = Object.entries(data).sort((a, b) => b[1] - a[1]);
+  if (entries.length === 0) return <div className="mg-empty">None yet.</div>;
+  return (
+    <ul className="mg-list">
+      {entries.map(([k, v]) => (
+        <li key={k} className="mg-spread">
+          <span>{k}</span>
+          <strong>{v}</strong>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export default async function MagicAdminPage() {
+  const ctx = await requireMagicContext("/magic/admin");
+  if (!(await isMagicPlatformAdmin(ctx.user.id))) notFound();
+
+  const admin = createAdminClient();
+  const [accounts, projectsByStatus, connectionsByProvider, workflowsByStatus, jobsByStatus, subsByPlan, failures, completed] =
+    await Promise.all([
+      admin.from("magic_accounts").select("id", { count: "exact", head: true }),
+      countBy("magic_projects", "status"),
+      countBy("magic_provider_connections", "provider"),
+      countBy("magic_workflows", "status"),
+      countBy("magic_jobs", "status"),
+      countBy("magic_subscriptions", "plan_id"),
+      admin
+        .from("magic_operation_logs")
+        .select("action, summary, created_at")
+        .in("outcome", ["failure", "denied"])
+        .order("created_at", { ascending: false })
+        .limit(15),
+      admin.from("magic_workflows").select("started_at, completed_at").eq("status", "completed").not("started_at", "is", null).limit(1000),
+    ]);
+
+  const totalWorkflows = Object.values(workflowsByStatus).reduce((a, b) => a + b, 0);
+  const done = workflowsByStatus.completed ?? 0;
+  const durations = (completed.data ?? [])
+    .map((w) => new Date(w.completed_at as string).getTime() - new Date(w.started_at as string).getTime())
+    .filter((n) => Number.isFinite(n) && n > 0);
+  const avgMin = durations.length ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length / 60000) : null;
+  const activeProjects = Object.entries(projectsByStatus).filter(([k]) => k !== "archived").reduce((a, [, v]) => a + v, 0);
+
+  return (
+    <>
+      <div className="mg-page-head">
+        <div>
+          <h1>Magic administration</h1>
+          <p>Platform-wide, aggregate view. Customer secrets are never shown here.</p>
+        </div>
+      </div>
+
+      <div className="mg-grid-3" style={{ marginBottom: 16 }}>
+        <div className="mg-panel mg-stat">
+          <div className="k">Customers</div>
+          <div className="v">{accounts.count ?? 0}</div>
+        </div>
+        <div className="mg-panel mg-stat">
+          <div className="k">Active websites</div>
+          <div className="v">{activeProjects}</div>
+        </div>
+        <div className="mg-panel mg-stat">
+          <div className="k">Setup completion</div>
+          <div className="v">{totalWorkflows ? `${Math.round((done / totalWorkflows) * 100)}%` : "—"}</div>
+          <div className="mg-faint">
+            {done} done · {workflowsByStatus.failed ?? 0} failed · avg {avgMin ?? "—"} min
+          </div>
+        </div>
+      </div>
+
+      <div className="mg-grid-3" style={{ alignItems: "start" }}>
+        <section className="mg-panel">
+          <div className="mg-panel-head"><h2>Websites by status</h2></div>
+          <Counts data={projectsByStatus} />
+        </section>
+        <section className="mg-panel">
+          <div className="mg-panel-head"><h2>Connected platforms</h2></div>
+          <Counts data={connectionsByProvider} />
+        </section>
+        <section className="mg-panel">
+          <div className="mg-panel-head"><h2>Subscriptions</h2></div>
+          <Counts data={subsByPlan} />
+        </section>
+        <section className="mg-panel">
+          <div className="mg-panel-head"><h2>Workflows</h2></div>
+          <Counts data={workflowsByStatus} />
+        </section>
+        <section className="mg-panel">
+          <div className="mg-panel-head"><h2>Background jobs</h2></div>
+          <Counts data={jobsByStatus} />
+        </section>
+        <section className="mg-panel">
+          <div className="mg-panel-head"><h2>Platform configuration</h2></div>
+          <ul className="mg-list">
+            <li className="mg-spread"><span>Public sign-up</span><span className={`mg-badge ${magicSignupEnabled() ? "ok" : ""}`}>{magicSignupEnabled() ? "Open" : "Closed"}</span></li>
+            <li className="mg-spread"><span>Credential encryption key</span><span className={`mg-badge ${encryptionConfigured() ? "ok" : "warn"}`}>{encryptionConfigured() ? "Configured" : "Missing"}</span></li>
+            <li className="mg-spread"><span>MCP server</span><span className="mg-badge">{MAGIC_MCP_LIVE_STAGE >= 2 ? "Live" : "Not live (Stage 2)"}</span></li>
+          </ul>
+        </section>
+      </div>
+
+      <section className="mg-panel" style={{ marginTop: 16 }}>
+        <div className="mg-panel-head"><h2>Integration activation</h2></div>
+        <div className="mg-table-wrap">
+          <table className="mg-table">
+            <thead>
+              <tr><th>Provider</th><th>Status</th><th>Missing env (names)</th><th>Operator steps</th></tr>
+            </thead>
+            <tbody>
+              {allProviderActivations().map((a) => (
+                <tr key={a.provider}>
+                  <td><strong>{a.provider}</strong></td>
+                  <td><span className={`mg-badge ${a.status === "available" ? "ok" : "warn"}`}>{a.status}</span></td>
+                  <td className="mg-faint">{a.missingEnv.length ? a.missingEnv.map((e) => <div key={e}><code>{e}</code></div>) : "—"}</td>
+                  <td className="mg-faint"><ol style={{ margin: 0, paddingLeft: 16 }}>{a.operatorSteps.map((s) => <li key={s}>{s}</li>)}</ol></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="mg-panel" style={{ marginTop: 16 }}>
+        <div className="mg-panel-head"><h2>Recent failures and denials</h2></div>
+        {(failures.data ?? []).length === 0 ? (
+          <div className="mg-empty">None.</div>
+        ) : (
+          <ul className="mg-list">
+            {(failures.data ?? []).map((f, i) => (
+              <li key={i} className="mg-spread">
+                <span><code>{f.action as string}</code> · {f.summary as string}</span>
+                <span className="mg-faint">{formatDate(f.created_at as string)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </>
+  );
+}
