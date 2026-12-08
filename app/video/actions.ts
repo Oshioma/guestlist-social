@@ -444,3 +444,119 @@ export async function setStylePresetActive(id: string, active: boolean): Promise
   revalidatePath("/video/styles");
   return { ok: true };
 }
+
+// ── Reel planning ──────────────────────────────────────────────────────────
+
+const PlanInput = z.object({
+  projectId: z.string().uuid(),
+  instruction: z.string().trim().max(1000).default(""),
+  forceCount: z.boolean().default(false),
+});
+
+// Plan (or re-plan) the reels. Replaces the current plan when it runs.
+export async function planReels(input: z.input<typeof PlanInput>): Promise<Result> {
+  await staff();
+  const parsed = PlanInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "That didn't look right" };
+  const { projectId, instruction, forceCount } = parsed.data;
+
+  const supabase = await createClient();
+  const { data: project } = await supabase
+    .from("video_projects")
+    .select("id, status, brief_version, analysis")
+    .eq("id", projectId)
+    .maybeSingle();
+  if (!project) return { ok: false, error: "Project not found" };
+  const analysis = (project.analysis ?? {}) as { brief_version?: number; requirements?: unknown };
+  if (!analysis.requirements) return { ok: false, error: "Wait for the footage check to finish first" };
+  if (analysis.brief_version !== project.brief_version) {
+    return { ok: false, error: "The brief changed. Re-check the footage against it first" };
+  }
+
+  // Jobs are system-written: enqueue via the service role after the RLS check.
+  const admin = createAdminClient();
+  const { error } = await admin.rpc("video_enqueue_plan", {
+    p_project: projectId,
+    p_payload: { instruction, force_count: forceCount },
+  });
+  if (error) return { ok: false, error: error.message };
+  await supabase
+    .from("video_projects")
+    .update({ status: "planning", status_message: "Planning your reels" })
+    .eq("id", projectId);
+  if (instruction) await logFeedback({ project_id: projectId, action: "instruction", detail: { instruction } });
+  await pokeVideoWorker();
+  revalidatePath(`/video/projects/${projectId}`);
+  return { ok: true };
+}
+
+export async function approvePlan(projectId: string): Promise<Result> {
+  await staff();
+  const supabase = await createClient();
+  const { count } = await supabase
+    .from("video_reels")
+    .select("id", { count: "exact", head: true })
+    .eq("project_id", projectId);
+  if (!count) return { ok: false, error: "There's no plan to approve yet" };
+  const { error } = await supabase
+    .from("video_projects")
+    .update({ plan_approved_at: new Date().toISOString(), status_message: "Plan approved" })
+    .eq("id", projectId);
+  if (error) return { ok: false, error: error.message };
+  revalidatePath(`/video/projects/${projectId}`);
+  return { ok: true };
+}
+
+// Editing the plan un-approves it, so nothing renders from a plan nobody saw.
+async function planEdited(projectId: string) {
+  const supabase = await createClient();
+  await supabase.from("video_projects").update({ plan_approved_at: null }).eq("id", projectId);
+  revalidatePath(`/video/projects/${projectId}`);
+}
+
+async function logFeedback(row: {
+  project_id: string;
+  reel_id?: string | null;
+  segment_id?: string | null;
+  action: string;
+  detail?: Record<string, unknown>;
+}) {
+  const supabase = await createClient();
+  const { data: p } = await supabase.from("video_projects").select("client_id").eq("id", row.project_id).maybeSingle();
+  if (!p) return;
+  // Feeds per-client learned preferences (rejected footage etc.). Best effort.
+  await supabase.from("video_feedback").insert({ ...row, client_id: p.client_id, detail: row.detail ?? {} });
+}
+
+export async function removeReel(reelId: string): Promise<Result> {
+  await staff();
+  const supabase = await createClient();
+  const { data: reel } = await supabase
+    .from("video_reels")
+    .select("id, project_id, title")
+    .eq("id", reelId)
+    .maybeSingle();
+  if (!reel) return { ok: false, error: "Reel not found" };
+  const { error } = await supabase.from("video_reels").delete().eq("id", reelId);
+  if (error) return { ok: false, error: error.message };
+  await logFeedback({ project_id: reel.project_id, action: "reel_removed", detail: { title: reel.title } });
+  await planEdited(reel.project_id);
+  return { ok: true };
+}
+
+export async function removeShot(decisionId: string): Promise<Result> {
+  await staff();
+  const supabase = await createClient();
+  const { data: d } = await supabase
+    .from("video_edit_decisions")
+    .select("id, reel_id, segment_id, video_reels!inner(project_id)")
+    .eq("id", decisionId)
+    .maybeSingle();
+  if (!d) return { ok: false, error: "Shot not found" };
+  const projectId = (d.video_reels as unknown as { project_id: string }).project_id;
+  const { error } = await supabase.from("video_edit_decisions").delete().eq("id", decisionId);
+  if (error) return { ok: false, error: error.message };
+  await logFeedback({ project_id: projectId, reel_id: d.reel_id, segment_id: d.segment_id, action: "removed" });
+  await planEdited(projectId);
+  return { ok: true };
+}

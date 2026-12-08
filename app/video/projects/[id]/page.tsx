@@ -6,16 +6,18 @@ import {
   listActiveJobs,
   listFailedJobs,
   listProjectAssets,
+  listProjectReels,
   listProjectSegments,
   listStylePresets,
 } from "@/lib/video/server";
-import { formatDuration, friendlyJobError, type AnalysisReport } from "@/lib/video/types";
+import { formatDuration, friendlyJobError, type AnalysisReport, type PlanSummary } from "@/lib/video/types";
 import AutoRefresh from "../../_components/AutoRefresh";
-import { Card, ProjectStatusPill, primaryBtn, secondaryBtn } from "../../_components/ui";
+import { Card, ProjectStatusPill, secondaryBtn } from "../../_components/ui";
 import FootageUploader from "./FootageUploader";
 import AssetGrid from "./AssetGrid";
 import FootageBrowser from "./FootageBrowser";
 import RecheckButton from "./RecheckButton";
+import ReelPlan from "./ReelPlan";
 
 export const dynamic = "force-dynamic";
 
@@ -32,12 +34,26 @@ export default async function VideoProjectPage({ params }: { params: Promise<{ i
     listStylePresets(true),
   ]);
   const segments = await listProjectSegments(project.id, assets);
+  const reels = await listProjectReels(project.id, assets, segments);
+  const plan = "generated_at" in project.plan ? (project.plan as PlanSummary) : null;
   const report = "stats" in project.analysis ? (project.analysis as AnalysisReport) : null;
   const reportCurrent = report?.brief_version === project.brief_version;
   const analysing = jobs.filter((j) => j.kind === "analyse");
   const matching = jobs.some((j) => j.kind === "match");
   const matchFailed = failedJobs.find((j) => j.kind === "match");
   const analysedCount = assets.filter((a) => a.analysed_at).length;
+  const planning = jobs.some((j) => j.kind === "plan");
+  const canPlan = Boolean(report && reportCurrent) && !matching && analysing.length === 0 && !planning;
+  const blockedReason =
+    analysing.length > 0
+      ? "Waiting for the footage analysis to finish."
+      : matching
+        ? "Checking the footage against the brief…"
+        : !report
+          ? "Upload footage first. It's analysed automatically."
+          : !reportCurrent
+            ? "The brief changed. Re-check the footage against it first."
+            : null;
   const mustHaveText = Object.fromEntries(
     (report?.requirements.must_haves ?? []).map((m) => [m.id, m.text])
   );
@@ -88,6 +104,27 @@ export default async function VideoProjectPage({ params }: { params: Promise<{ i
             </div>
             <FootageUploader projectId={project.id} clientId={project.client_id} />
             <AssetGrid assets={assets} jobs={jobs} failedJobs={failedJobs} />
+          </Card>
+
+          <Card className="space-y-3">
+            <div className="flex items-baseline justify-between">
+              <h2 className="text-base font-semibold">Reels</h2>
+              {reels.length > 0 && plan?.generated_at && (
+                <span className="text-xs text-zinc-400">
+                  Planned {new Date(plan.generated_at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}
+                </span>
+              )}
+            </div>
+            <ReelPlan
+              projectId={project.id}
+              reels={reels}
+              plan={plan}
+              approved={Boolean(project.plan_approved_at)}
+              approvePlanFirst={project.approve_plan_first}
+              canPlan={canPlan}
+              planning={planning}
+              blockedReason={blockedReason}
+            />
           </Card>
 
           {(analysedCount > 0 || analysing.length > 0) && (
@@ -157,16 +194,6 @@ export default async function VideoProjectPage({ params }: { params: Promise<{ i
             </Card>
           )}
 
-          <Card className="space-y-3">
-            <h2 className="text-base font-semibold">Reels</h2>
-            <p className="text-sm text-zinc-600">
-              Upload footage and we&apos;ll analyse it against the brief automatically. Your reels will be made here.
-            </p>
-            <button className={primaryBtn} disabled title="Reel planning is being built next">
-              Make my reels
-            </button>
-            <p className="text-xs text-zinc-500">Coming in the next update: reel planning and rendering.</p>
-          </Card>
         </div>
 
         <div className="space-y-6">

@@ -14,7 +14,8 @@ class FakeSupa:
     def __init__(self):
         self.t = {"video_assets": {}, "video_jobs": {}, "video_segments": {}, "video_projects": {},
                   "video_segment_matches": [], "clients": {7: {"id": 7, "name": "Cafe"}},
-                  "video_client_settings": {}, "content_pillars": []}
+                  "video_client_settings": {}, "content_pillars": [], "video_style_presets": {},
+                  "video_reels": [], "video_edit_decisions": []}
         self.files, self.uploads = {}, {}
 
     def select_one(self, table, match, columns="*"):
@@ -31,20 +32,26 @@ class FakeSupa:
         if table == "video_segments":
             ids = params["asset_id"][4:-1].split(",")
             return [dict(s) for s in self.t[table].values() if s["asset_id"] in ids]
+        if table == "video_segment_matches":
+            return [dict(m) for m in self.t[table]]
         return []
 
     def update(self, table, match, values):
         self.t[table][match["id"]].update(values)
 
     def insert(self, table, rows):
-        if table == "video_segment_matches":
+        if table in ("video_segment_matches", "video_reels", "video_edit_decisions"):
             self.t[table].extend(rows)
         else:
             for r in rows:
                 self.t[table][r["id"]] = dict(r)
 
     def delete(self, table, params):
-        if table == "video_segment_matches":
+        if table in ("video_segment_matches", "video_reels"):
+            if table == "video_reels":
+                gone = {r["id"] for r in self.t[table]}
+                self.t["video_edit_decisions"] = [d for d in self.t["video_edit_decisions"]
+                                                  if d["reel_id"] not in gone]
             self.t[table] = []
         else:
             aid = params["asset_id"][3:]
@@ -89,6 +96,13 @@ class FakeLLM:
                     "must_haves": [{"id": "?", "text": "Chef plating"}, {"id": "?", "text": "Cocktails"}],
                     "avoid": []}
         import json as _j
+        if "recommended_count" in schema["properties"]:
+            ids = [_j.loads(line)["id"] for line in user.splitlines() if line.startswith("{")]
+            return {"recommended_count": 1, "reason": "", "notes": "", "reels": [{
+                "title": "The food", "theme": "Food", "purpose": "Show the plating", "target_duration_s": 15,
+                "hook_text": "Made with care", "cta_text": "Book now",
+                "shots": [{"id": i, "seconds": 2.0, "role": "build"} for i in ids] + [
+                    {"id": "made-up", "seconds": 2.0, "role": "close"}]}]}
         ids = [_j.loads(line)["id"] for line in user.splitlines()[1:]]
         return {"scores": [{"id": i, "relevance": 0.8, "brand": 0.7, "must_have_ids": ["m1"],
                             "avoid_ids": [], "category": "Food", "rationale": "plating"} for i in ids]}
@@ -97,7 +111,7 @@ class FakeLLM:
 @pytest.fixture
 def clip(tmp_path):
     p = str(tmp_path / "proxy.mp4")
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=9",
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=16",
                     "-c:v", "libx264", "-pix_fmt", "yuv420p", p], check=True)
     return p
 
@@ -110,7 +124,7 @@ def test_analyse_then_match(clip, monkeypatch):
     supa.files["7/p1/a1/proxy.mp4"] = clip
     supa.t["video_projects"]["p1"] = {"id": "p1", "client_id": 7, "brief": "food", "brief_version": 1,
                                       "status": "analysing"}
-    supa.t["video_assets"]["a1"] = {"id": "a1", "client_id": 7, "project_id": "p1", "duration_s": 9,
+    supa.t["video_assets"]["a1"] = {"id": "a1", "client_id": 7, "project_id": "p1", "duration_s": 16,
                                     "has_audio": False, "proxy_path": "7/p1/a1/proxy.mp4", "metadata": {},
                                     "status": "ready"}
     supa.t["video_jobs"]["j1"] = {"id": "j1"}
@@ -134,6 +148,23 @@ def test_analyse_then_match(clip, monkeypatch):
     assert p["analysis"]["stats"]["relevant"] == len(segs)
     assert len(supa.t["video_segment_matches"]) == len(segs)
     assert "1 requested shot not found" in p["status_message"]
+
+    monkeypatch.setattr(pipeline, "PLAN_LLM_FACTORY", lambda: FakeLLM())
+    supa.t["video_jobs"]["j3"] = {"id": "j3"}
+    jobs.run_one(supa, {"id": "j3", "kind": "plan", "project_id": "p1", "attempts": 1, "max_attempts": 3,
+                        "payload": {"instruction": "More close-ups"}})
+    assert supa.t["video_jobs"]["j3"]["status"] == "done", supa.t["video_jobs"]["j3"]
+    p = supa.t["video_projects"]["p1"]
+    assert p["status"] == "plan_ready" and p["plan"]["planned"] == 1
+    assert p["plan"]["instruction"] == "More close-ups"
+    [reel] = supa.t["video_reels"]
+    assert reel["title"] == "The food" and reel["settings"]["hook_text"] == "Made with care"
+    decisions = supa.t["video_edit_decisions"]
+    assert len(decisions) == len(segs)  # the made-up id was dropped
+    seg_by = {s["id"]: s for s in segs}
+    for d in decisions:
+        s = seg_by[d["segment_id"]]
+        assert s["start_s"] <= d["src_start_s"] < d["src_end_s"] <= s["end_s"]
 
 
 def test_stale_match_does_not_overwrite(clip, monkeypatch):

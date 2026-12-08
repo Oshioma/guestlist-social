@@ -8,6 +8,8 @@ import {
   RETENTION_WARNING_DAYS,
   type ClientVideoSettings,
   type SegmentView,
+  type ReelView,
+  type ShotView,
   type StylePreset,
   type VideoAsset,
   type VideoProject,
@@ -372,4 +374,67 @@ export async function loadFormContext() {
     (pillarsByClient[p.client_id] ??= []).push(p.name);
   }
   return { clients, presets, settingsByClient, pillarsByClient };
+}
+
+// The reel plan: reels in order, each with its shots (edit decisions).
+export async function listProjectReels(
+  projectId: string,
+  assets: AssetWithUrls[],
+  segments: SegmentView[]
+): Promise<ReelView[]> {
+  const supabase = await createClient();
+  const { data: reels } = await supabase
+    .from("video_reels")
+    .select("id, position, title, theme, purpose, target_duration_s, duration_s, aspect_ratio, status, settings")
+    .eq("project_id", projectId)
+    .order("position");
+  if (!reels || reels.length === 0) return [];
+  const { data: decisions } = await supabase
+    .from("video_edit_decisions")
+    .select("id, reel_id, position, segment_id, asset_id, src_start_s, src_end_s, enhance, text_overlay")
+    .in(
+      "reel_id",
+      reels.map((r) => r.id)
+    )
+    .order("position");
+  const segBy = new Map(segments.map((s) => [s.id, s]));
+  const assetBy = new Map(assets.map((a) => [a.id, a]));
+  const shotsBy = new Map<string, ShotView[]>();
+  for (const d of decisions ?? []) {
+    const seg = d.segment_id ? segBy.get(d.segment_id) : undefined;
+    const asset = assetBy.get(d.asset_id);
+    const list = shotsBy.get(d.reel_id) ?? [];
+    list.push({
+      id: d.id,
+      position: d.position,
+      segment_id: d.segment_id,
+      asset_id: d.asset_id,
+      filename: asset?.original_filename ?? "",
+      src_start_s: Number(d.src_start_s),
+      src_end_s: Number(d.src_end_s),
+      role: (d.text_overlay as { role?: string } | null)?.role ?? null,
+      enhance: (d.enhance ?? {}) as Record<string, boolean>,
+      description: seg?.description ?? null,
+      shot_type: seg?.shot_type ?? null,
+      thumbnail_url: seg?.thumbnail_url ?? asset?.thumbnail_url ?? null,
+      preview_url: asset?.preview_url ?? null,
+    });
+    shotsBy.set(d.reel_id, list);
+  }
+  return reels.map((r) => {
+    const shots = shotsBy.get(r.id) ?? [];
+    return {
+      id: r.id,
+      position: r.position,
+      title: r.title,
+      theme: r.theme,
+      purpose: r.purpose,
+      target_duration_s: r.target_duration_s,
+      duration_s: shots.reduce((t, s) => t + (s.src_end_s - s.src_start_s), 0),
+      aspect_ratio: r.aspect_ratio,
+      status: r.status,
+      settings: (r.settings ?? {}) as ReelView["settings"],
+      shots,
+    };
+  });
 }
