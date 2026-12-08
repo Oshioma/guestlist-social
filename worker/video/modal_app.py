@@ -2,7 +2,8 @@
 
 Deploy:   modal deploy modal_app.py
 Secret:   modal secret create guestlist-video \
-            SUPABASE_URL=... SUPABASE_SERVICE_ROLE_KEY=... VIDEO_WORKER_SECRET=...
+            SUPABASE_URL=... SUPABASE_SERVICE_ROLE_KEY=... VIDEO_WORKER_SECRET=... \
+            GEMINI_API_KEY=... ANTHROPIC_API_KEY=...
 
 The `dispatch` web endpoint is what Supabase cron (video-dispatch, every
 minute) and the app call. It only starts a runner; runners claim work from the
@@ -20,7 +21,14 @@ app = modal.App("guestlist-video")
 image = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install("ffmpeg")
-    .pip_install("requests==2.32.3", "fastapi[standard]==0.115.6")
+    .pip_install(
+        "requests==2.34.2",
+        "fastapi[standard]==0.115.6",
+        "numpy==2.5.3",
+        "opencv-python-headless==5.1.0.95",
+        "scenedetect==0.7.4",
+        "anthropic==2.18.0",
+    )
     .add_local_python_source("gl_video")
 )
 

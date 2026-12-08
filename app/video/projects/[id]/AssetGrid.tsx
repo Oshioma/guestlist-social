@@ -1,16 +1,27 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { formatBytes, formatDuration } from "@/lib/video/types";
+import { formatBytes, formatDuration, friendlyJobError } from "@/lib/video/types";
 import type { AssetWithUrls, JobRow } from "@/lib/video/server";
-import { removeVideoAsset, retryVideoAsset } from "../../actions";
+import { removeVideoAsset, retryAnalysis, retryVideoAsset } from "../../actions";
 import { Pill } from "../../_components/ui";
 
-export default function AssetGrid({ assets, jobs }: { assets: AssetWithUrls[]; jobs: JobRow[] }) {
+export default function AssetGrid({
+  assets,
+  jobs,
+  failedJobs = [],
+}: {
+  assets: AssetWithUrls[];
+  jobs: JobRow[];
+  failedJobs?: JobRow[];
+}) {
   const [preview, setPreview] = useState<AssetWithUrls | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
   const jobByAsset = new Map(jobs.map((j) => [j.asset_id, j]));
+  const failedAnalysis = new Map(
+    failedJobs.filter((j) => j.kind === "analyse").map((j) => [j.asset_id, j])
+  );
 
   if (assets.length === 0) return null;
 
@@ -20,6 +31,7 @@ export default function AssetGrid({ assets, jobs }: { assets: AssetWithUrls[]; j
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
         {assets.map((a) => {
           const job = jobByAsset.get(a.id);
+          const analysisFailed = !job && !a.analysed_at && failedAnalysis.get(a.id);
           return (
             <div key={a.id} className="group overflow-hidden rounded-xl border border-zinc-200 bg-white">
               <button
@@ -59,8 +71,22 @@ export default function AssetGrid({ assets, jobs }: { assets: AssetWithUrls[]; j
                   {formatBytes(Number(a.size_bytes))}
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <AssetStatus status={a.status} job={job} />
+                  <AssetStatus asset={a} job={job} analysisFailed={Boolean(analysisFailed)} />
                   <span className="flex gap-2 text-xs">
+                    {analysisFailed && (
+                      <button
+                        className="font-medium text-zinc-900 underline disabled:opacity-40"
+                        disabled={pending}
+                        onClick={() =>
+                          start(async () => {
+                            const r = await retryAnalysis(a.id);
+                            if (!r.ok) setError(r.error);
+                          })
+                        }
+                      >
+                        Retry
+                      </button>
+                    )}
                     {a.status === "failed" && (
                       <button
                         className="font-medium text-zinc-900 underline disabled:opacity-40"
@@ -91,6 +117,9 @@ export default function AssetGrid({ assets, jobs }: { assets: AssetWithUrls[]; j
                   </span>
                 </div>
                 {a.status === "failed" && a.error && <p className="text-xs text-rose-700">{a.error}</p>}
+                {analysisFailed && analysisFailed.error && (
+                  <p className="text-xs text-rose-700">{friendlyJobError(analysisFailed.error)}</p>
+                )}
               </div>
             </div>
           );
@@ -119,9 +148,27 @@ export default function AssetGrid({ assets, jobs }: { assets: AssetWithUrls[]; j
   );
 }
 
-function AssetStatus({ status, job }: { status: AssetWithUrls["status"]; job?: JobRow }) {
-  if (status === "ready") return <Pill tone="green">Ready</Pill>;
-  if (status === "failed") return <Pill tone="red">Failed</Pill>;
+function AssetStatus({
+  asset,
+  job,
+  analysisFailed,
+}: {
+  asset: AssetWithUrls;
+  job?: JobRow;
+  analysisFailed: boolean;
+}) {
+  if (asset.status === "failed") return <Pill tone="red">Failed</Pill>;
+  if (job?.kind === "analyse") {
+    return job.status === "running" ? (
+      <Pill tone="blue">Analysing{job.progress ? ` ${job.progress}%` : "…"}</Pill>
+    ) : (
+      <Pill tone="grey">Waiting to analyse</Pill>
+    );
+  }
+  if (asset.status === "ready") {
+    if (analysisFailed) return <Pill tone="red">Analysis failed</Pill>;
+    return asset.analysed_at ? <Pill tone="green">Analysed</Pill> : <Pill tone="green">Ready</Pill>;
+  }
   if (job?.status === "running") return <Pill tone="blue">Processing{job.progress ? ` ${job.progress}%` : "…"}</Pill>;
   return <Pill tone="grey">Queued</Pill>;
 }

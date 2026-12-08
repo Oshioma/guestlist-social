@@ -62,3 +62,46 @@ class Supa:
     def remove(self, bucket: str, paths: list[str]) -> None:
         r = self.s.delete(f"{self.url}/storage/v1/object/{bucket}", json={"prefixes": paths}, timeout=60)
         r.raise_for_status()
+
+    # ── Bulk helpers ──
+    def select_many(self, table: str, params: dict, columns: str = "*", page: int = 1000) -> list[dict]:
+        """All matching rows, paged (PostgREST caps responses at max-rows)."""
+        rows: list[dict] = []
+        offset = 0
+        while True:
+            q = dict(params)
+            q.update({"select": columns, "limit": str(page), "offset": str(offset), "order": q.get("order", "id")})
+            r = self.s.get(f"{self.url}/rest/v1/{table}", params=q, timeout=60)
+            r.raise_for_status()
+            batch = r.json()
+            rows.extend(batch)
+            if len(batch) < page:
+                return rows
+            offset += page
+
+    def insert(self, table: str, rows: list[dict], chunk: int = 500) -> None:
+        for i in range(0, len(rows), chunk):
+            r = self.s.post(
+                f"{self.url}/rest/v1/{table}", json=rows[i:i + chunk],
+                headers={"Prefer": "return=minimal"}, timeout=120,
+            )
+            r.raise_for_status()
+
+    def delete(self, table: str, params: dict) -> None:
+        r = self.s.delete(f"{self.url}/rest/v1/{table}", params=params,
+                          headers={"Prefer": "return=minimal"}, timeout=120)
+        r.raise_for_status()
+
+    def upload_bytes(self, bucket: str, path: str, data: bytes, content_type: str) -> None:
+        r = self.s.post(
+            f"{self.url}/storage/v1/object/{bucket}/{quote(path)}", data=data,
+            headers={"Content-Type": content_type, "x-upsert": "true", "cache-control": "3600"}, timeout=120,
+        )
+        r.raise_for_status()
+
+    def download(self, bucket: str, path: str, local_path: str) -> None:
+        url = self.signed_url(bucket, path, 3600)
+        with self.s.get(url, stream=True, timeout=600) as r:
+            r.raise_for_status()
+            with open(local_path, "wb") as fh:
+                fh.writelines(r.iter_content(chunk_size=4 * 1024 * 1024))

@@ -7,6 +7,7 @@ import {
   ORIGINALS_BUCKET,
   RETENTION_WARNING_DAYS,
   type ClientVideoSettings,
+  type SegmentView,
   type StylePreset,
   type VideoAsset,
   type VideoProject,
@@ -193,6 +194,133 @@ export async function listActiveJobs(projectId: string): Promise<JobRow[]> {
     .eq("project_id", projectId)
     .in("status", ["queued", "running"]);
   return (data ?? []) as JobRow[];
+}
+
+// The most recent job of each kind+file that failed and hasn't been followed
+// by a success — shown so a failed analysis is never silent.
+export async function listFailedJobs(projectId: string): Promise<JobRow[]> {
+  const supabase = await createClient();
+  const { data } = await supabase
+    .from("video_jobs")
+    .select("id, kind, asset_id, status, progress, message, error, attempts, max_attempts, created_at")
+    .eq("project_id", projectId)
+    .in("kind", ["analyse", "match"])
+    .order("created_at", { ascending: false })
+    .limit(100);
+  const seen = new Set<string>();
+  const failed: JobRow[] = [];
+  for (const j of (data ?? []) as (JobRow & { created_at: string })[]) {
+    const key = `${j.kind}:${j.asset_id ?? ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (j.status === "failed") failed.push(j);
+  }
+  return failed;
+}
+
+type SegmentRow = {
+  id: string;
+  asset_id: string;
+  start_s: number;
+  end_s: number;
+  description: string | null;
+  shot_type: string | null;
+  flags: string[] | null;
+  fixable: string[] | null;
+  usable: boolean | null;
+  unusable_reason: string | null;
+  score_technical: number | null;
+  score_interest: number | null;
+  thumbnail_path: string | null;
+};
+
+type MatchRow = {
+  segment_id: string;
+  score_relevance: number | null;
+  score_brand: number | null;
+  score_similarity: number | null;
+  matched_must_have: string[] | null;
+  category: string | null;
+  rationale: string | null;
+  avoid_hit: boolean | null;
+};
+
+// Every analysed moment in the project's footage, with its brief match.
+export async function listProjectSegments(
+  projectId: string,
+  assets: AssetWithUrls[]
+): Promise<SegmentView[]> {
+  const ids = assets.filter((a) => a.analysed_at).map((a) => a.id);
+  if (ids.length === 0) return [];
+  const supabase = await createClient();
+
+  const segRows: SegmentRow[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data } = await supabase
+      .from("video_segments")
+      .select(
+        "id, asset_id, start_s, end_s, description, shot_type, flags, fixable, usable, unusable_reason, score_technical, score_interest, thumbnail_path"
+      )
+      .in("asset_id", ids)
+      .order("asset_id")
+      .order("start_s")
+      .range(from, from + 999);
+    segRows.push(...((data ?? []) as SegmentRow[]));
+    if (!data || data.length < 1000) break;
+  }
+
+  const matchRows: MatchRow[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data } = await supabase
+      .from("video_segment_matches")
+      .select("segment_id, score_relevance, score_brand, score_similarity, matched_must_have, category, rationale, avoid_hit")
+      .eq("project_id", projectId)
+      .range(from, from + 999);
+    matchRows.push(...((data ?? []) as MatchRow[]));
+    if (!data || data.length < 1000) break;
+  }
+  const matchBy = new Map(matchRows.map((m) => [m.segment_id, m]));
+
+  const thumbs = segRows.map((s) => s.thumbnail_path).filter((p): p is string => Boolean(p));
+  const urlBy = new Map<string, string>();
+  for (let i = 0; i < thumbs.length; i += 500) {
+    const { data } = await supabase.storage.from(DERIVED_BUCKET).createSignedUrls(thumbs.slice(i, i + 500), 60 * 60);
+    for (const s of data ?? []) if (s.path && s.signedUrl) urlBy.set(s.path, s.signedUrl);
+  }
+  const assetBy = new Map(assets.map((a) => [a.id, a]));
+
+  return segRows.map((s) => {
+    const m = matchBy.get(s.id);
+    const a = assetBy.get(s.asset_id);
+    return {
+      id: s.id,
+      asset_id: s.asset_id,
+      filename: a?.original_filename ?? "",
+      start_s: Number(s.start_s),
+      end_s: Number(s.end_s),
+      description: s.description,
+      shot_type: s.shot_type,
+      flags: s.flags ?? [],
+      fixable: s.fixable ?? [],
+      usable: Boolean(s.usable),
+      unusable_reason: s.unusable_reason,
+      score_technical: s.score_technical,
+      score_interest: s.score_interest,
+      thumbnail_url: s.thumbnail_path ? urlBy.get(s.thumbnail_path) ?? null : null,
+      preview_url: a?.preview_url ?? null,
+      match: m
+        ? {
+            relevance: Number(m.score_relevance ?? 0),
+            brand: Number(m.score_brand ?? 0),
+            similarity: Number(m.score_similarity ?? 0),
+            must_have: m.matched_must_have ?? [],
+            category: m.category,
+            rationale: m.rationale,
+            avoid_hit: Boolean(m.avoid_hit),
+          }
+        : null,
+    };
+  });
 }
 
 export type ExpiringAsset = {

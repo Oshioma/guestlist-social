@@ -13,11 +13,16 @@ PSQL=(psql "$VIDEO_TEST_DB_URL" -v ON_ERROR_STOP=1 -q)
 "${PSQL[@]}" -c "drop schema if exists public cascade; drop schema if exists auth cascade; drop schema if exists storage cascade; drop schema if exists cron cascade; drop schema if exists net cascade; create schema public;" >/dev/null 2>&1
 "${PSQL[@]}" -f "$ROOT/tests/video/supabase_stub.sql"
 
-MIG="$ROOT/supabase/migrations/20261208_video_editor.sql"
 # pg_cron / pg_net aren't available locally; the stub provides their functions.
 for pass in apply replay; do
-  echo "$pass $(basename "$MIG")"
-  grep -v '^create extension' "$MIG" | "${PSQL[@]}" 2>&1 | { grep -v NOTICE || true; }
+  for MIG in "$ROOT"/supabase/migrations/*_video_*.sql; do
+    echo "$pass $(basename "$MIG")"
+    grep -v '^create extension' "$MIG" | "${PSQL[@]}" 2>&1 | { grep -v NOTICE || true; }
+  done
 done
 
-"${PSQL[@]}" -f "$ROOT/tests/video/rls_and_queue.sql"
+for t in "$ROOT"/tests/video/*.sql; do
+  case "$(basename "$t")" in supabase_stub.sql) continue ;; esac
+  echo "test   $(basename "$t")"
+  "${PSQL[@]}" -f "$t"
+done
