@@ -4,14 +4,18 @@ import {
   getClient,
   getProject,
   listActiveJobs,
+  listFailedJobs,
   listProjectAssets,
+  listProjectSegments,
   listStylePresets,
 } from "@/lib/video/server";
-import { formatDuration } from "@/lib/video/types";
+import { formatDuration, friendlyJobError, type AnalysisReport } from "@/lib/video/types";
 import AutoRefresh from "../../_components/AutoRefresh";
 import { Card, ProjectStatusPill, primaryBtn, secondaryBtn } from "../../_components/ui";
 import FootageUploader from "./FootageUploader";
 import AssetGrid from "./AssetGrid";
+import FootageBrowser from "./FootageBrowser";
+import RecheckButton from "./RecheckButton";
 
 export const dynamic = "force-dynamic";
 
@@ -20,12 +24,23 @@ export default async function VideoProjectPage({ params }: { params: Promise<{ i
   const project = await getProject(id);
   if (!project) notFound();
 
-  const [client, assets, jobs, presets] = await Promise.all([
+  const [client, assets, jobs, failedJobs, presets] = await Promise.all([
     getClient(project.client_id),
     listProjectAssets(project.id),
     listActiveJobs(project.id),
+    listFailedJobs(project.id),
     listStylePresets(true),
   ]);
+  const segments = await listProjectSegments(project.id, assets);
+  const report = "stats" in project.analysis ? (project.analysis as AnalysisReport) : null;
+  const reportCurrent = report?.brief_version === project.brief_version;
+  const analysing = jobs.filter((j) => j.kind === "analyse");
+  const matching = jobs.some((j) => j.kind === "match");
+  const matchFailed = failedJobs.find((j) => j.kind === "match");
+  const analysedCount = assets.filter((a) => a.analysed_at).length;
+  const mustHaveText = Object.fromEntries(
+    (report?.requirements.must_haves ?? []).map((m) => [m.id, m.text])
+  );
 
   const processing = assets.some((a) => a.status === "uploaded" || a.status === "processing");
   const ready = assets.filter((a) => a.status === "ready");
@@ -72,18 +87,85 @@ export default async function VideoProjectPage({ params }: { params: Promise<{ i
               </span>
             </div>
             <FootageUploader projectId={project.id} clientId={project.client_id} />
-            <AssetGrid assets={assets} jobs={jobs} />
+            <AssetGrid assets={assets} jobs={jobs} failedJobs={failedJobs} />
           </Card>
+
+          {(analysedCount > 0 || analysing.length > 0) && (
+            <Card className="space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold">What&apos;s in the footage</h2>
+                  {report && (
+                    <p className="mt-1 text-sm text-zinc-500">
+                      {report.stats.usable} usable moments from {formatDuration(report.stats.footage_s)} of footage
+                      {reportCurrent ? ` · ${report.stats.relevant} fit the brief` : ""}
+                    </p>
+                  )}
+                </div>
+                {analysedCount > 0 && <RecheckButton projectId={project.id} disabled={matching || analysing.length > 0} />}
+              </div>
+
+              {analysing.length > 0 && (
+                <Progress
+                  label={`Analysing ${analysing.length} file${analysing.length === 1 ? "" : "s"}`}
+                  pct={Math.round(analysing.reduce((s, j) => s + Number(j.progress || 0), 0) / analysing.length)}
+                />
+              )}
+              {matching && analysing.length === 0 && <Progress label="Checking footage against the brief" />}
+              {!matching && report && !reportCurrent && analysing.length === 0 && (
+                <p className="rounded-xl bg-amber-50 px-4 py-2 text-sm text-amber-800">
+                  The brief changed since this check. Press “Re-check against brief” to update.
+                </p>
+              )}
+              {matchFailed && !matching && !reportCurrent && (
+                <p className="rounded-xl bg-rose-50 px-4 py-2 text-sm text-rose-700">
+                  Brief check failed: {friendlyJobError(matchFailed.error ?? "unknown error")}
+                </p>
+              )}
+
+              {report && reportCurrent && report.missing.length > 0 && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-4">
+                  <div className="text-sm font-semibold text-amber-900">Missing from your brief</div>
+                  <p className="mt-0.5 text-xs text-amber-800">
+                    We couldn&apos;t find usable footage of these. Film them, or the reels will go without.
+                  </p>
+                  <ul className="mt-2 space-y-1 text-sm text-amber-900">
+                    {report.missing.map((m) => (
+                      <li key={m.id}>· {m.text}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {report && reportCurrent && report.must_haves.some((m) => m.found > 0) && (
+                <div className="flex flex-wrap gap-2 text-xs">
+                  {report.must_haves
+                    .filter((m) => m.found > 0)
+                    .map((m) => (
+                      <span key={m.id} className="rounded-full bg-emerald-50 px-2.5 py-1 text-emerald-800 ring-1 ring-emerald-200">
+                        ✓ {m.text} · {m.found}
+                      </span>
+                    ))}
+                </div>
+              )}
+
+              <FootageBrowser
+                segments={segments}
+                mustHaveText={mustHaveText}
+                categoryOrder={(report?.categories ?? []).map((c) => c.name)}
+                matched={Boolean(report && reportCurrent)}
+              />
+            </Card>
+          )}
 
           <Card className="space-y-3">
             <h2 className="text-base font-semibold">Reels</h2>
             <p className="text-sm text-zinc-600">
-              Once your footage is ready, we&apos;ll analyse it against the brief and make your reels here.
+              Upload footage and we&apos;ll analyse it against the brief automatically. Your reels will be made here.
             </p>
-            <button className={primaryBtn} disabled title="Footage analysis is being built next">
+            <button className={primaryBtn} disabled title="Reel planning is being built next">
               Make my reels
             </button>
-            <p className="text-xs text-zinc-500">Coming in the next update: footage analysis, reel planning and rendering.</p>
+            <p className="text-xs text-zinc-500">Coming in the next update: reel planning and rendering.</p>
           </Card>
         </div>
 
@@ -119,6 +201,23 @@ function BriefBit({ label, value }: { label: string; value: string }) {
     <div className="text-sm">
       <div className="text-xs font-medium uppercase tracking-wide text-zinc-400">{label}</div>
       <p className="whitespace-pre-wrap text-zinc-700">{value}</p>
+    </div>
+  );
+}
+
+function Progress({ label, pct }: { label: string; pct?: number }) {
+  return (
+    <div className="space-y-1">
+      <div className="flex justify-between text-xs text-zinc-600">
+        <span>{label}…</span>
+        {pct != null && <span>{pct}%</span>}
+      </div>
+      <div className="h-1.5 overflow-hidden rounded-full bg-zinc-100">
+        <div
+          className={`h-full rounded-full bg-zinc-900 transition-all ${pct == null ? "w-1/3 animate-pulse" : ""}`}
+          style={pct != null ? { width: `${Math.max(3, pct)}%` } : undefined}
+        />
+      </div>
     </div>
   );
 }

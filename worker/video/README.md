@@ -1,8 +1,9 @@
 # Video worker (Modal)
 
-Python worker for the AI video editor at `/video`. It runs FFmpeg (and, in
-later phases, scene detection, OpenCV quality analysis and Gemini/Claude
-calls) on [Modal](https://modal.com), because Vercel can't process large video.
+Python worker for the AI video editor at `/video`. It runs FFmpeg, shot
+detection, OpenCV quality analysis, and the Gemini (vision) and Claude (brief
+matching) calls on [Modal](https://modal.com), because Vercel can't process
+large video.
 
 ## How work flows
 
@@ -19,6 +20,8 @@ calls) on [Modal](https://modal.com), because Vercel can't process large video.
 | Job | What it does |
 |---|---|
 | `ingest` | ffprobe metadata (duration, resolution, fps, codecs, rotation, HDR), validation, a thumbnail, and a 720p H.264 preview (HDR tone-mapped, upright). Originals are only read. |
+| `analyse` | Queued when `ingest` finishes. On the 720p preview: shot cuts (PySceneDetect), camera motion (tile phase correlation), shake vs. smooth pans vs. "camera moving between shots", sharpness, exposure and audio. Splits each shot into 1–6 s moments, then grabs 3 frames per usable moment and asks Gemini what is visible. Gemini never sees the brief, so it can't "find" what the client hoped for. Unsure moments get a second look as a short clip. |
+| `match` | Queued once every file in the project is analysed (and again whenever the brief changes). Claude turns the brief into must-haves and things to avoid, then scores every moment for relevance and brand fit. Must-haves with no usable footage are reported as **missing**, not faked. Scores are saved only if the brief hasn't changed since the job started. |
 | `purge_original` | Deletes an original after its 90-day retention, unless someone pressed "Keep 90 more days". |
 
 ## One-time setup
@@ -29,7 +32,9 @@ modal setup
 modal secret create guestlist-video \
   SUPABASE_URL=https://<project>.supabase.co \
   SUPABASE_SERVICE_ROLE_KEY=<service role key> \
-  VIDEO_WORKER_SECRET=<long random string>
+  VIDEO_WORKER_SECRET=<long random string> \
+  GEMINI_API_KEY=<Google AI Studio key> \
+  ANTHROPIC_API_KEY=<Anthropic API key>
 cd worker/video && modal deploy modal_app.py
 ```
 
@@ -48,6 +53,22 @@ same values; these give instant start-up instead of waiting up to a minute.
 In Supabase → Storage → Settings, raise the **global upload limit to at least
 10 GB**. Bucket limits can't exceed it.
 
+Optional overrides (secret or env): `GEMINI_MODEL` (default
+`gemini-2.5-flash`), `VIDEO_CLAUDE_MODEL` (default `claude-opus-5-5`),
+`VIDEO_CLAUDE_EFFORT` (default `low`), and `VIDEO_MAX_DESCRIBE_PER_FILE`
+(default 400 moments per file).
+
+### Cost, roughly
+
+* **Gemini** sends 3 small frames per usable 1–6 s moment, batched 8 moments
+  per request. An hour of footage is ~1,000 moments, which is a few
+  hundred thousand input tokens on Flash, typically well under $1.
+* **Claude** reads only text (the brief plus one-line descriptions) in batches
+  of 60 moments, with the system prompt cached. Editing the brief re-runs only
+  this step.
+* Token usage is saved per file (`video_assets.metadata.analysis.vision_usage`)
+  and per project (`video_projects.analysis.llm_usage`).
+
 ## Tests
 
 ```bash
@@ -56,4 +77,7 @@ cd worker/video && pip install -r requirements.txt && python -m pytest -q
 
 The tests generate real clips with FFmpeg (H.264, rotated iPhone-style HEVC
 MOV, VP9 WebM, HDR, corrupt, audio-only) and check probing, proxies,
-thumbnails and the job runner's retry and failure handling.
+thumbnails and the job runner's retry and failure handling. The analysis tests
+use synthetic footage (static, pan, shake, whip, blur, dark, cuts, moving
+subjects on a still camera) to check the quality calls, and fake Gemini and
+Claude providers to check matching, missing must-haves and stale-brief guards.

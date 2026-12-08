@@ -83,14 +83,103 @@ export async function createVideoProject(input: ProjectInputT): Promise<Result<{
   return { ok: true, id: data.id as string };
 }
 
+// Fields the brief-matching step reads. Changing any of them re-checks the
+// footage against the brief (segment analysis itself is reused, so it's quick).
+const BRIEF_FIELDS = [
+  "objective",
+  "brief",
+  "must_have",
+  "avoid",
+  "key_messages",
+  "audience",
+  "call_to_action",
+  "extra_notes",
+] as const;
+
 export async function updateVideoProject(id: string, input: ProjectInputT): Promise<Result> {
   await staff();
   const parsed = ProjectInput.safeParse(input);
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the form" };
   const supabase = await createClient();
-  const { error } = await supabase.from("video_projects").update(toRow(parsed.data)).eq("id", id);
+  const { data: before } = await supabase
+    .from("video_projects")
+    .select(`brief_version, ${BRIEF_FIELDS.join(", ")}`)
+    .eq("id", id)
+    .maybeSingle();
+  if (!before) return { ok: false, error: "Project not found" };
+
+  const row = toRow(parsed.data);
+  const prev = before as unknown as Record<string, unknown> & { brief_version: number };
+  const briefChanged = BRIEF_FIELDS.some((f) => (prev[f] ?? "") !== (row[f] ?? ""));
+  const { error } = await supabase
+    .from("video_projects")
+    .update(briefChanged ? { ...row, brief_version: prev.brief_version + 1 } : row)
+    .eq("id", id);
   if (error) return { ok: false, error: error.message };
+
+  if (briefChanged) await queueBriefMatch(id);
   revalidatePath(`/video/projects/${id}`);
+  return { ok: true };
+}
+
+// Queue the brief match if the project has analysed footage. Caller has
+// already checked the project is visible to this staff member.
+async function queueBriefMatch(projectId: string): Promise<boolean> {
+  const supabase = await createClient();
+  const { count } = await supabase
+    .from("video_assets")
+    .select("id", { count: "exact", head: true })
+    .eq("project_id", projectId)
+    .not("analysed_at", "is", null);
+  if (!count) return false;
+  const admin = createAdminClient();
+  const { error } = await admin.rpc("video_enqueue_match", { p_project: projectId });
+  if (error) return false;
+  await pokeVideoWorker();
+  return true;
+}
+
+export async function recheckAgainstBrief(projectId: string): Promise<Result> {
+  await staff();
+  const supabase = await createClient();
+  const { data: project } = await supabase
+    .from("video_projects")
+    .select("id, brief_version")
+    .eq("id", projectId)
+    .maybeSingle();
+  if (!project) return { ok: false, error: "Project not found" };
+  // New version so the re-run isn't deduped against a finished/failed one.
+  await supabase
+    .from("video_projects")
+    .update({ brief_version: Number(project.brief_version) + 1 })
+    .eq("id", projectId);
+  const queued = await queueBriefMatch(projectId);
+  if (!queued) return { ok: false, error: "No analysed footage yet" };
+  revalidatePath(`/video/projects/${projectId}`);
+  return { ok: true };
+}
+
+// Re-run a file whose analysis failed (ingest already succeeded).
+export async function retryAnalysis(assetId: string): Promise<Result> {
+  await staff();
+  const supabase = await createClient();
+  const { data: asset } = await supabase
+    .from("video_assets")
+    .select("id, project_id, status")
+    .eq("id", assetId)
+    .maybeSingle();
+  if (!asset) return { ok: false, error: "File not found" };
+  if (asset.status !== "ready") return { ok: false, error: "The file isn't ready yet" };
+  const admin = createAdminClient();
+  const { error } = await admin.rpc("video_enqueue_job", {
+    p_kind: "analyse",
+    p_dedupe: `analyse:${assetId}`,
+    p_project: asset.project_id,
+    p_asset: assetId,
+  });
+  if (error) return { ok: false, error: error.message };
+  await pokeVideoWorker();
+  if (asset.project_id) revalidatePath(`/video/projects/${asset.project_id}`);
   return { ok: true };
 }
 

@@ -17,12 +17,13 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from .media import MediaError, make_proxy, make_thumbnail, probe
+from .pipeline import ConfigError, handle_analyse, handle_match
 
 log = logging.getLogger("gl_video")
 
 ORIGINALS = "video-originals"
 DERIVED = "video-derived"
-KINDS = ["ingest", "purge_original"]
+KINDS = ["ingest", "analyse", "match", "purge_original"]
 HEARTBEAT_S = 10
 
 
@@ -99,6 +100,8 @@ def handle_purge_original(job: Job) -> None:
 
 HANDLERS: dict[str, Callable[[Job], None]] = {
     "ingest": handle_ingest,
+    "analyse": handle_analyse,
+    "match": handle_match,
     "purge_original": handle_purge_original,
 }
 
@@ -106,7 +109,7 @@ HANDLERS: dict[str, Callable[[Job], None]] = {
 def _fail(job: Job, err: Exception) -> None:
     supa = job.supa
     row = job.row
-    permanent = isinstance(err, MediaError)
+    permanent = isinstance(err, (MediaError, ConfigError))
     out_of_attempts = row["attempts"] >= row["max_attempts"]
     friendly = str(err) if permanent else "Processing failed. We'll retry automatically."
     if permanent or out_of_attempts:

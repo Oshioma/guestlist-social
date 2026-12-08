@@ -43,6 +43,7 @@ export const RETENTION_DAYS = 90;
 export type ProjectStatus =
   | "draft"
   | "analysing"
+  | "analysed"
   | "planning"
   | "plan_ready"
   | "generating"
@@ -72,8 +73,84 @@ export type VideoProject = {
   approve_plan_first: boolean;
   status: ProjectStatus;
   status_message: string | null;
+  analysis: AnalysisReport | Record<string, never>;
+  brief_version: number;
   created_at: string;
   updated_at: string;
+};
+
+export type MustHaveResult = { id: string; text: string; found: number; segment_ids: string[] };
+
+export type AnalysisReport = {
+  brief_version: number;
+  generated_at: string;
+  requirements: {
+    summary: string;
+    themes: string[];
+    must_haves: { id: string; text: string }[];
+    avoid: { id: string; text: string }[];
+    key_messages: string[];
+  };
+  stats: {
+    files: number;
+    files_analysed: number;
+    files_failed: number;
+    footage_s: number;
+    segments: number;
+    usable: number;
+    relevant: number;
+    excluded_technical: number;
+    excluded_avoid: number;
+  };
+  must_haves: MustHaveResult[];
+  missing: MustHaveResult[];
+  categories: { name: string; count: number; segment_ids: string[] }[];
+  excluded_reasons: Record<string, number>;
+};
+
+export type SegmentMatch = {
+  relevance: number;
+  brand: number;
+  similarity: number;
+  must_have: string[];
+  category: string | null;
+  rationale: string | null;
+  avoid_hit: boolean;
+};
+
+export type SegmentView = {
+  id: string;
+  asset_id: string;
+  filename: string;
+  start_s: number;
+  end_s: number;
+  description: string | null;
+  shot_type: string | null;
+  flags: string[];
+  fixable: string[];
+  usable: boolean;
+  unusable_reason: string | null;
+  score_technical: number | null;
+  score_interest: number | null;
+  thumbnail_url: string | null;
+  preview_url: string | null;
+  match: SegmentMatch | null;
+};
+
+export const FLAG_LABEL: Record<string, string> = {
+  shaky: "Shaky",
+  soft_focus: "Soft focus",
+  motion_blur: "Motion blur",
+  dark: "Dark",
+  overexposed: "Overexposed",
+  camera_repositioning: "Camera moving",
+  smooth_movement: "Smooth movement",
+};
+
+export const FIX_LABEL: Record<string, string> = {
+  stabilise: "can stabilise",
+  brighten: "can brighten",
+  sharpen: "can sharpen",
 };
 
 export type VideoAsset = {
@@ -95,6 +172,8 @@ export type VideoAsset = {
   thumbnail_path: string | null;
   retain_until: string;
   original_deleted_at: string | null;
+  analysed_at: string | null;
+  ai_summary: string | null;
   created_at: string;
 };
 
@@ -124,6 +203,7 @@ export type ClientVideoSettings = {
 export const PROJECT_STATUS_LABEL: Record<ProjectStatus, string> = {
   draft: "Waiting for footage",
   analysing: "Analysing footage",
+  analysed: "Footage analysed",
   planning: "Planning reels",
   plan_ready: "Plan ready to approve",
   generating: "Making reels",
@@ -146,4 +226,10 @@ export function formatBytes(bytes: number): string {
   if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
   if (bytes >= 1024 ** 2) return `${Math.round(bytes / 1024 ** 2)} MB`;
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+// Job errors are written for engineers; keep the first line, drop tracebacks.
+export function friendlyJobError(error: string): string {
+  const first = error.split("\n")[0].trim();
+  return first.length > 160 ? `${first.slice(0, 157)}…` : first;
 }
