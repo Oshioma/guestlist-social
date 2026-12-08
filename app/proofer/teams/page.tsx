@@ -2,6 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getProoferAccess } from "@/lib/auth/permissions";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { connectionKey, findLostMetaConnections } from "@/lib/meta-connection-lost";
 import { getProoferBase } from "../base";
 import { CreateTeamForm } from "@/app/admin-panel/settings/teams/CreateTeamForm";
 import { AddAccount } from "./AddAccount";
@@ -21,7 +22,10 @@ export const dynamic = "force-dynamic";
 // Connection health from a stored Meta token's expiry. Meta tokens last ~60
 // days; surface amber a week or so out and red once lapsed so an operator
 // knows to reconnect before publishing silently breaks.
-type Health = "ok" | "soon" | "expired";
+// "lost" = Facebook ended the session early (e.g. a password change), so
+// publishing fails even though the expiry date looks fine. See
+// lib/meta-connection-lost.ts.
+type Health = "ok" | "soon" | "expired" | "lost";
 function tokenHealth(expiresAt: string | null | undefined): Health {
   if (!expiresAt) return "ok";
   const t = new Date(expiresAt).getTime();
@@ -35,6 +39,7 @@ function tokenHealth(expiresAt: string | null | undefined): Health {
 // Worst health across an account's platforms — drives the account-level
 // "expiring / expired · Reconnect" line.
 function worstHealth(...hs: (Health | undefined)[]): Health {
+  if (hs.includes("lost")) return "lost";
   if (hs.includes("expired")) return "expired";
   if (hs.includes("soon")) return "soon";
   return "ok";
@@ -287,12 +292,13 @@ export default async function ProoferTeamsPage({
     const fbByClient = new Map<number, Conn>();
     if (allClientIds.size > 0) {
       const ids = Array.from(allClientIds);
-      const [{ data: clientRows }, { data: connectedRows }] = await Promise.all([
+      const [{ data: clientRows }, { data: connectedRows }, lostConns] = await Promise.all([
         admin.from("clients").select("id, name, archived").in("id", ids),
         admin
           .from("connected_meta_accounts")
           .select("client_id, platform, account_name, token_expires_at")
           .in("client_id", ids),
+        findLostMetaConnections(admin, ids),
       ]);
       for (const c of clientRows ?? []) {
         if (c.archived) continue;
@@ -302,7 +308,9 @@ export default async function ProoferTeamsPage({
         const cid = Number(r.client_id);
         const conn: Conn = {
           handle: (r.account_name as string | null) ?? "",
-          health: tokenHealth(r.token_expires_at as string | null),
+          health: lostConns.has(connectionKey(cid, r.platform as string))
+            ? "lost"
+            : tokenHealth(r.token_expires_at as string | null),
         };
         if (r.platform === "instagram") igByClient.set(cid, conn);
         if (r.platform === "facebook") fbByClient.set(cid, conn);
@@ -473,8 +481,10 @@ export default async function ProoferTeamsPage({
                                 )}
                                 {canManage && health !== "ok" && (
                                   <div style={reconnectRow}>
-                                    <span style={{ color: health === "expired" ? "#dc2626" : "#b45309" }}>
-                                      {health === "expired"
+                                    <span style={{ color: health === "soon" ? "#b45309" : "#dc2626" }}>
+                                      {health === "lost"
+                                        ? "Connection lost: Facebook signed it out (e.g. a password change). Posts will fail until you reconnect."
+                                        : health === "expired"
                                         ? "Connection expired"
                                         : "Connection expiring soon"}
                                     </span>
@@ -607,7 +617,11 @@ function ConnCell({
 
   if (conn) {
     const dot =
-      conn.health === "expired" ? "#dc2626" : conn.health === "soon" ? "#d97706" : "#16a34a";
+      conn.health === "expired" || conn.health === "lost"
+        ? "#dc2626"
+        : conn.health === "soon"
+        ? "#d97706"
+        : "#16a34a";
     return (
       <div style={connCellStyle}>
         <span style={{ width: 7, height: 7, borderRadius: "50%", background: dot, flexShrink: 0 }} />
