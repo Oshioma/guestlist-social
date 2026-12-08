@@ -18,12 +18,13 @@ from datetime import datetime, timedelta, timezone
 
 from .media import MediaError, make_proxy, make_thumbnail, probe
 from .pipeline import ConfigError, handle_analyse, handle_match, handle_plan
+from .produce import handle_export, handle_render
 
 log = logging.getLogger("gl_video")
 
 ORIGINALS = "video-originals"
 DERIVED = "video-derived"
-KINDS = ["ingest", "analyse", "match", "plan", "purge_original"]
+KINDS = ["ingest", "analyse", "match", "plan", "render", "export", "purge_original"]
 HEARTBEAT_S = 10
 
 
@@ -103,6 +104,8 @@ HANDLERS: dict[str, Callable[[Job], None]] = {
     "analyse": handle_analyse,
     "match": handle_match,
     "plan": handle_plan,
+    "render": handle_render,
+    "export": handle_export,
     "purge_original": handle_purge_original,
 }
 

@@ -1,0 +1,344 @@
+"""Render a reel from its edit decision list (non-destructive: sources are
+only read).
+
+Per shot:
+  1. cut the moment out of the source (original when we still have it,
+     otherwise the 720p preview), HDR tone-mapped, upright
+  2. optional fixes: stabilise (vid.stab 2-pass, falls back to deshake),
+     brighten, sharpen
+  3. reframe to the reel's aspect around the subject (faces when a face
+     model is available, otherwise saliency + motion), with a slow pan when
+     the subject moves; never a blind centre crop
+  4. scale to 1080p, 30 fps, optional on-screen text, short audio fades so
+     cuts don't click
+Then all shots are joined (stream copy) and the audio is loudness-levelled
+for social (-14 LUFS).
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import tempfile
+import textwrap
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from .media import MediaError, _ffmpeg_has_filter, _tonemap_chain
+
+SIZES = {"9:16": (1080, 1920), "1:1": (1080, 1080), "16:9": (1920, 1080)}
+FPS = 30
+AUDIO_RATE = 48000
+FADE_S = 0.04
+FONT_CANDIDATES = [
+    os.environ.get("VIDEO_FONT", ""),
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+]
+FACE_MODEL = os.environ.get("VIDEO_FACE_MODEL", "/opt/models/face_yunet.onnx")
+
+
+@dataclass
+class Shot:
+    src: str                 # path or signed URL
+    start_s: float
+    end_s: float
+    src_w: int               # display size (after rotation)
+    src_h: int
+    is_hdr: bool = False
+    has_audio: bool = True
+    crop: dict = field(default_factory=dict)      # {"cx0","cy0","cx1","cy1"} in 0..1
+    enhance: dict = field(default_factory=dict)   # stabilise / brighten / sharpen
+    audio: dict = field(default_factory=dict)     # keep, gain
+    text: str | None = None
+    text_pos: str = "top"    # top | bottom
+
+    @property
+    def duration(self) -> float:
+        return max(0.1, self.end_s - self.start_s)
+
+
+# ── Subject tracking (for reframing) ──────────────────────────────────────
+
+
+def _saliency(gray: np.ndarray) -> np.ndarray:
+    """Spectral-residual saliency (Hou & Zhang 2007) in numpy."""
+    import cv2
+
+    small = cv2.resize(gray, (64, 64)).astype(np.float32)
+    f = np.fft.fft2(small)
+    log_amp = np.log(np.abs(f) + 1e-6)
+    residual = log_amp - cv2.blur(log_amp, (3, 3))
+    sal = np.abs(np.fft.ifft2(np.exp(residual + 1j * np.angle(f)))) ** 2
+    sal = cv2.GaussianBlur(sal.astype(np.float32), (9, 9), 2.5)
+    return cv2.resize(sal, (gray.shape[1], gray.shape[0]))
+
+
+def _faces(bgr: np.ndarray) -> list[tuple[float, float, float]]:
+    """(cx, cy, size) of faces, normalised. Empty without the model."""
+    import cv2
+
+    if not os.path.exists(FACE_MODEL) or not hasattr(cv2, "FaceDetectorYN"):
+        return []
+    h, w = bgr.shape[:2]
+    try:
+        det = cv2.FaceDetectorYN.create(FACE_MODEL, "", (w, h), 0.7)
+        _, faces = det.detect(bgr)
+    except cv2.error:
+        return []
+    out = []
+    for f in faces if faces is not None else []:
+        x, y, fw, fh = f[:4]
+        out.append(((x + fw / 2) / w, (y + fh / 2) / h, max(fw / w, fh / h)))
+    return out
+
+
+def _sample_frames(src: str, start: float, dur: float, n: int = 6, width: int = 320) -> list[np.ndarray]:
+    """n evenly spaced frames (BGR) from [start, start+dur)."""
+    frames = []
+    for i in range(n):
+        t = start + dur * (i + 0.5) / n
+        proc = subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-ss", f"{t:.3f}", "-i", src, "-frames:v", "1",
+             "-vf", f"scale={width}:-2", "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1"],
+            capture_output=True, check=False, timeout=120,
+        )
+        data = proc.stdout
+        if proc.returncode != 0 or not data:
+            continue
+        h = len(data) // (width * 3)
+        if h <= 0:
+            continue
+        frames.append(np.frombuffer(data[: width * h * 3], np.uint8).reshape(h, width, 3))
+    return frames
+
+
+def _focus_point(frame: np.ndarray, prev: np.ndarray | None) -> tuple[float, float]:
+    import cv2
+
+    faces = _faces(frame)
+    if faces:
+        # Biggest face wins; aim a little above centre so eyes sit high.
+        cx, cy, _ = max(faces, key=lambda f: f[2])
+        return cx, cy
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    weight = _saliency(gray)
+    if prev is not None and prev.shape == frame.shape:
+        motion = cv2.absdiff(gray, cv2.cvtColor(prev, cv2.COLOR_BGR2GRAY)).astype(np.float32)
+        motion = cv2.GaussianBlur(motion, (21, 21), 6)
+        if motion.max() > 8:
+            weight = weight / (weight.max() + 1e-6) + 0.7 * motion / (motion.max() + 1e-6)
+    weight = weight - np.percentile(weight, 70)
+    weight[weight < 0] = 0
+    total = float(weight.sum())
+    if total <= 1e-6:
+        return 0.5, 0.5
+    ys, xs = np.mgrid[0:weight.shape[0], 0:weight.shape[1]]
+    return float((weight * xs).sum() / total / weight.shape[1]), float((weight * ys).sum() / total / weight.shape[0])
+
+
+def track_subject(src: str, start: float, dur: float) -> dict:
+    """Where to frame this shot: start and end focus points (0..1). Pure
+    analysis; the result is stored on the edit decision so a person can
+    adjust it later."""
+    frames = _sample_frames(src, start, dur)
+    if not frames:
+        return {"cx0": 0.5, "cy0": 0.5, "cx1": 0.5, "cy1": 0.5, "auto": True}
+    pts = []
+    prev = None
+    for f in frames:
+        pts.append(_focus_point(f, prev))
+        prev = f
+    pts_a = np.array(pts)
+    half = max(1, len(pts) // 2)
+    a = np.median(pts_a[:half], axis=0)
+    b = np.median(pts_a[half:] if len(pts) > 1 else pts_a, axis=0)
+    # Only pan when the subject really moves; otherwise hold steady.
+    if np.hypot(*(b - a)) < 0.08:
+        a = b = np.median(pts_a, axis=0)
+    # Pull gently towards the centre: saliency is noisy, framing shouldn't be.
+    a = 0.5 + (a - 0.5) * 0.85
+    b = 0.5 + (b - 0.5) * 0.85
+    return {"cx0": round(float(a[0]), 3), "cy0": round(float(a[1]), 3),
+            "cx1": round(float(b[0]), 3), "cy1": round(float(b[1]), 3), "auto": True}
+
+
+# ── Filters ────────────────────────────────────────────────────────────────
+
+
+def _even(v: float) -> int:
+    return max(2, int(v) // 2 * 2)
+
+
+def crop_filter(src_w: int, src_h: int, out_w: int, out_h: int, crop: dict, dur: float) -> str:
+    """Crop to the output aspect around the focus point (linear pan from
+    start to end point), then scale. Pure."""
+    target = out_w / out_h
+    src_ar = src_w / src_h
+    cx0, cy0 = float(crop.get("cx0", 0.5)), float(crop.get("cy0", 0.5))
+    cx1, cy1 = float(crop.get("cx1", cx0)), float(crop.get("cy1", cy0))
+    zoom = max(1.0, min(2.0, float(crop.get("zoom", 1.0))))
+    if src_ar > target:          # too wide → crop width
+        ch = src_h / zoom
+        cw = ch * target
+    else:                        # too tall → crop height
+        cw = src_w / zoom
+        ch = cw / target
+    cw, ch = _even(min(cw, src_w)), _even(min(ch, src_h))
+    max_x, max_y = src_w - cw, src_h - ch
+
+    def axis(c0: float, c1: float, size: int, span: int, max_off: int) -> str:
+        p0 = min(max_off, max(0, c0 * size - span / 2))
+        p1 = min(max_off, max(0, c1 * size - span / 2))
+        if abs(p1 - p0) < 2:
+            return str(int(p0))
+        # Smooth ease-in-out pan across the shot.
+        return f"'{p0:.1f}+({p1 - p0:.1f})*(1-cos(PI*min(t/{dur:.3f},1)))/2'"
+
+    x = axis(cx0, cx1, src_w, cw, max_x)
+    y = axis(cy0, cy1, src_h, ch, max_y)
+    return f"crop={cw}:{ch}:{x}:{y},scale={out_w}:{out_h}:flags=lanczos,setsar=1"
+
+
+def enhance_filters(enhance: dict, stab_trf: str | None) -> list[str]:
+    out = []
+    if enhance.get("stabilise"):
+        if stab_trf:
+            out.append(f"vidstabtransform=input={stab_trf}:smoothing=12:optzoom=1:zoomspeed=0.2:interpol=bicubic")
+        else:
+            out.append("deshake=rx=32:ry=32")
+    if enhance.get("brighten"):
+        out.append("eq=gamma=1.3:brightness=0.03:saturation=1.06")
+    if enhance.get("sharpen"):
+        out.append("unsharp=5:5:0.9:5:5:0.0")
+    return out
+
+
+def _font() -> str | None:
+    return next((f for f in FONT_CANDIDATES if f and os.path.exists(f)), None)
+
+
+def text_filter(text: str, out_w: int, out_h: int, pos: str, workdir: str, name: str) -> str | None:
+    font = _font()
+    if not text.strip() or not font or not _ffmpeg_has_filter("drawtext"):
+        return None
+    chars = 16 if out_w < out_h else 26
+    path = os.path.join(workdir, f"{name}.txt")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(textwrap.wrap(text.strip(), chars)[:3]))
+    size = int(out_w * (0.068 if out_w < out_h else 0.045))
+    y = "h*0.16" if pos == "top" else "h*0.70"
+    return (f"drawtext=fontfile={font}:textfile={path}:expansion=none:fontsize={size}:fontcolor=white"
+            f":line_spacing={size // 4}:box=1:boxcolor=black@0.45:boxborderw={size // 2}"
+            f":x=(w-text_w)/2:y={y}:fix_bounds=1")
+
+
+def _run(cmd: list[str], what: str) -> None:
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"{what} failed: {proc.stderr[-600:]}")
+
+
+# ── Render ─────────────────────────────────────────────────────────────────
+
+
+def render_shot(shot: Shot, aspect: str, out_path: str, workdir: str, idx: int) -> None:
+    out_w, out_h = SIZES[aspect]
+    dur = shot.duration
+    raw = os.path.join(workdir, f"raw{idx}.mp4")
+    # 1. Cut (fast seek) + tone-map. Near-lossless intermediate.
+    vf = (_tonemap_chain() if shot.is_hdr else "") + "format=yuv420p"
+    _run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-ss", f"{shot.start_s:.3f}", "-i", shot.src,
+          "-t", f"{dur:.3f}", "-map", "0:v:0", "-map", "0:a:0?", "-vf", vf,
+          "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-c:a", "pcm_s16le",
+          "-ar", str(AUDIO_RATE), "-ac", "2", raw], "Cutting the shot")
+
+    # 2. Stabilisation analysis pass.
+    trf = None
+    if shot.enhance.get("stabilise") and _ffmpeg_has_filter("vidstabdetect"):
+        trf = os.path.join(workdir, f"stab{idx}.trf")
+        _run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", raw, "-vf",
+              f"vidstabdetect=shakiness=6:accuracy=12:result={trf}", "-f", "null", "-"], "Stabilising")
+
+    # 3. Fixes → reframe → size/fps → text.
+    chain = enhance_filters(shot.enhance, trf)
+    chain.append(crop_filter(shot.src_w, shot.src_h, out_w, out_h, shot.crop, dur))
+    chain.append(f"fps={FPS}")
+    if shot.text:
+        tf = text_filter(shot.text, out_w, out_h, shot.text_pos, workdir, f"text{idx}")
+        if tf:
+            chain.append(tf)
+    chain.append("format=yuv420p")
+
+    keep = shot.has_audio and shot.audio.get("keep", True) and _has_audio_stream(raw)
+    gain = float(shot.audio.get("gain", 1.0)) if keep else 0.0
+    fade_out = max(0.0, dur - FADE_S)
+    if keep:
+        audio_in = ["-map", "0:a:0"]
+        af = f"volume={gain:.3f},afade=t=in:d={FADE_S},afade=t=out:st={fade_out:.3f}:d={FADE_S}"
+        extra_in: list[str] = []
+    else:
+        extra_in = ["-f", "lavfi", "-t", f"{dur:.3f}", "-i", f"anullsrc=r={AUDIO_RATE}:cl=stereo"]
+        audio_in = ["-map", "1:a:0"]
+        af = "anull"
+    _run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", raw, *extra_in, "-map", "0:v:0", *audio_in,
+          "-vf", ",".join(chain), "-af", af, "-t", f"{dur:.3f}",
+          "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-profile:v", "high", "-pix_fmt", "yuv420p",
+          "-r", str(FPS), "-video_track_timescale", "15360",
+          "-c:a", "aac", "-b:a", "192k", "-ar", str(AUDIO_RATE), "-ac", "2", out_path], "Rendering the shot")
+    os.remove(raw)
+
+
+def _has_audio_stream(path: str) -> bool:
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
+                          "-of", "csv=p=0", path], capture_output=True, text=True, check=False).stdout
+    return bool(out.strip())
+
+
+def render_reel(shots: list[Shot], aspect: str, out_path: str,
+                on_progress: Callable[[float, str], None] | None = None) -> float:
+    """Render all shots and join them. Returns the duration in seconds."""
+    if not shots:
+        raise MediaError("This reel has no shots. Add some to the plan first.")
+    if aspect not in SIZES:
+        raise MediaError(f"Unknown format {aspect}.")
+    workdir = tempfile.mkdtemp(prefix="reel-")
+    try:
+        parts = []
+        for i, s in enumerate(shots):
+            if on_progress:
+                on_progress(i / (len(shots) + 1), f"Making shot {i + 1} of {len(shots)}")
+            part = os.path.join(workdir, f"shot{i:03d}.mp4")
+            render_shot(s, aspect, part, workdir, i)
+            parts.append(part)
+        if on_progress:
+            on_progress(len(shots) / (len(shots) + 1), "Joining shots and levelling sound")
+        listing = os.path.join(workdir, "list.txt")
+        with open(listing, "w") as fh:
+            fh.writelines(f"file '{p}'\n" for p in parts)
+        joined = os.path.join(workdir, "joined.mp4")
+        _run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", listing,
+              "-c", "copy", joined], "Joining shots")
+        _run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", joined, "-c:v", "copy",
+              "-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "192k", "-ar", str(AUDIO_RATE),
+              "-movflags", "+faststart", out_path], "Levelling sound")
+        return _duration(out_path)
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+def _duration(path: str) -> float:
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
+                         capture_output=True, text=True, check=False).stdout
+    try:
+        return round(float(out.strip()), 3)
+    except ValueError:
+        return 0.0
+
+
+def poster(path: str, out_jpg: str, at: float = 0.6) -> None:
+    _run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-ss", f"{at:.2f}", "-i", path, "-frames:v", "1",
+          "-vf", "scale=540:-2", "-q:v", "3", out_jpg], "Making the cover image")

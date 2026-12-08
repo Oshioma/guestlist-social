@@ -180,6 +180,7 @@ export type JobRow = {
   id: string;
   kind: string;
   asset_id: string | null;
+  reel_id?: string | null;
   status: string;
   progress: number;
   message: string | null;
@@ -192,7 +193,7 @@ export async function listActiveJobs(projectId: string): Promise<JobRow[]> {
   const supabase = await createClient();
   const { data } = await supabase
     .from("video_jobs")
-    .select("id, kind, asset_id, status, progress, message, error, attempts, max_attempts")
+    .select("id, kind, asset_id, reel_id, status, progress, message, error, attempts, max_attempts")
     .eq("project_id", projectId)
     .in("status", ["queued", "running"]);
   return (data ?? []) as JobRow[];
@@ -385,10 +386,38 @@ export async function listProjectReels(
   const supabase = await createClient();
   const { data: reels } = await supabase
     .from("video_reels")
-    .select("id, position, title, theme, purpose, target_duration_s, duration_s, aspect_ratio, status, settings")
+    .select(
+      "id, position, title, theme, purpose, target_duration_s, duration_s, aspect_ratio, status, error, settings, version, rendered_version, rendered_at, render_path, thumbnail_path"
+    )
     .eq("project_id", projectId)
     .order("position");
   if (!reels || reels.length === 0) return [];
+
+  // Made videos: a play link, a download link (with a friendly file name) and the cover.
+  const play = new Map<string, string>();
+  const download = new Map<string, string>();
+  const covers = reels.map((r) => r.thumbnail_path).filter((p): p is string => Boolean(p));
+  const renders = reels.filter((r) => r.render_path);
+  if (renders.length) {
+    const { data } = await supabase.storage.from(DERIVED_BUCKET).createSignedUrls(
+      renders.map((r) => r.render_path as string),
+      60 * 60
+    );
+    for (const s of data ?? []) if (s.path && s.signedUrl) play.set(s.path, s.signedUrl);
+    await Promise.all(
+      renders.map(async (r, i) => {
+        const name = `${String(i + 1).padStart(2, "0")} ${r.title}`.replace(/[^\w\- ]+/g, "").trim() || "reel";
+        const { data: d } = await supabase.storage
+          .from(DERIVED_BUCKET)
+          .createSignedUrl(r.render_path as string, 60 * 60, { download: `${name}.mp4` });
+        if (d?.signedUrl) download.set(r.id, d.signedUrl);
+      })
+    );
+  }
+  if (covers.length) {
+    const { data } = await supabase.storage.from(DERIVED_BUCKET).createSignedUrls(covers, 60 * 60);
+    for (const s of data ?? []) if (s.path && s.signedUrl) play.set(s.path, s.signedUrl);
+  }
   const { data: decisions } = await supabase
     .from("video_edit_decisions")
     .select("id, reel_id, position, segment_id, asset_id, src_start_s, src_end_s, enhance, text_overlay")
@@ -433,8 +462,33 @@ export async function listProjectReels(
       duration_s: shots.reduce((t, s) => t + (s.src_end_s - s.src_start_s), 0),
       aspect_ratio: r.aspect_ratio,
       status: r.status,
+      error: r.error,
+      version: r.version,
+      rendered_version: r.rendered_version,
+      rendered_at: r.rendered_at,
       settings: (r.settings ?? {}) as ReelView["settings"],
+      play_url: r.render_path ? play.get(r.render_path) ?? null : null,
+      download_url: download.get(r.id) ?? null,
+      poster_url: r.thumbnail_path ? play.get(r.thumbnail_path) ?? null : null,
       shots,
     };
   });
+}
+
+// The "Download all" ZIP, if one has been built since the last reel was made.
+export async function exportDownloadUrl(
+  project: { export_path: string | null; export_at: string | null; name: string },
+  reels: ReelView[]
+): Promise<string | null> {
+  if (!project.export_path || !project.export_at) return null;
+  const made = reels.filter((r) => r.status === "ready");
+  if (made.length === 0) return null;
+  const newest = Math.max(...made.map((r) => (r.rendered_at ? Date.parse(r.rendered_at) : 0)));
+  if (newest > Date.parse(project.export_at)) return null; // stale: a newer reel isn't in it
+  const supabase = await createClient();
+  const name = project.name.replace(/[^\w\- ]+/g, "").trim() || "reels";
+  const { data } = await supabase.storage
+    .from(DERIVED_BUCKET)
+    .createSignedUrl(project.export_path, 60 * 60, { download: `${name}.zip` });
+  return data?.signedUrl ?? null;
 }

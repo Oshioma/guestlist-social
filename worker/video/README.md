@@ -23,6 +23,8 @@ large video.
 | `analyse` | Queued when `ingest` finishes. On the 720p preview: shot cuts (PySceneDetect), camera motion (tile phase correlation), shake vs. smooth pans vs. "camera moving between shots", sharpness, exposure and audio. Splits each shot into 1–6 s moments, then grabs 3 frames per usable moment and asks Gemini what is visible. Gemini never sees the brief, so it can't "find" what the client hoped for. Unsure moments get a second look as a short clip. |
 | `match` | Queued once every file in the project is analysed (and again whenever the brief changes). Claude turns the brief into must-haves and things to avoid, then scores every moment for relevance and brand fit. Must-haves with no usable footage are reported as **missing**, not faked. Scores are saved only if the brief hasn't changed since the job started. |
 | `plan` | Queued automatically after the first `match` (and whenever someone presses "Make my reels" or "Re-plan"). Claude groups the best moments into distinct reels, each with its own purpose, and picks the shot order, an opening line and the CTA. The worker then enforces the rules: only real usable footage, no reuse across reels unless allowed, shots trimmed inside their moments and fitted to the target length, and no padding. If the footage can't support the requested number of reels, it plans fewer and says why. A re-match after a brief edit never replaces an existing plan. |
+| `render` | One per reel, queued straight after planning (or on "Approve plan & make" when approval is on) and on "Make again". Each shot is cut from the **original** (or the 720p preview once the original has been deleted after 90 days), HDR tone-mapped, then fixed where flagged (stabilise with vid.stab, brighten, sharpen). It's reframed to 9:16, 1:1 or 16:9 around the subject, using faces when the YuNet model is in the image and saliency + motion otherwise, with an eased pan when the subject moves. Optional opening/closing text is added, audio fades at each cut, and the result is joined and loudness-levelled to -14 LUFS. The auto framing is saved on each shot so it can be adjusted later. Each request carries the reel's version, so a stale render is discarded. |
+| `export` | When the last reel finishes: a ZIP of every made reel plus `footage-usage.csv` (which source seconds each reel used) and `project-report.json`. |
 | `purge_original` | Deletes an original after its 90-day retention, unless someone pressed "Keep 90 more days". |
 
 ## One-time setup
@@ -68,6 +70,8 @@ Optional overrides (secret or env): `GEMINI_MODEL` (default
 * **Claude** reads only text (the brief plus one-line descriptions) in batches
   of 60 moments, with the system prompt cached. Editing the brief re-runs only
   this step.
+* **Rendering** needs no AI calls; it's FFmpeg on Modal CPU (roughly 20–60 s
+  of compute per 30 s reel at 1080p, more with stabilisation).
 * **Planning** is one Claude call per plan (up to 220 moments as text).
 * Token usage is saved per file (`video_assets.metadata.analysis.vision_usage`)
   and per project (`video_projects.analysis.llm_usage`).

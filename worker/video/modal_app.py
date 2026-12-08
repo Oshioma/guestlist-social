@@ -20,7 +20,13 @@ app = modal.App("guestlist-video")
 
 image = (
     modal.Image.debian_slim(python_version="3.12")
-    .apt_install("ffmpeg")
+    .apt_install("ffmpeg", "fonts-dejavu-core", "curl")
+    # Face model for reframing (optional: without it, framing uses saliency).
+    .run_commands(
+        "mkdir -p /opt/models && curl -fsSL -o /opt/models/face_yunet.onnx "
+        "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/"
+        "face_detection_yunet_2023mar.onnx || true"
+    )
     .pip_install(
         "requests==2.34.2",
         "fastapi[standard]==0.115.6",

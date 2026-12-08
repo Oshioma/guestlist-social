@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 import tempfile
@@ -14,6 +15,7 @@ from datetime import datetime, timezone
 from . import analysis, matcher, planner
 from .vision import Description, GeminiVision, SegmentFrames, VisionProvider
 
+log = logging.getLogger("gl_video")
 DERIVED = "video-derived"
 BATCH = 8                 # segments per vision request
 MAX_DESCRIBE = int(os.environ.get("VIDEO_MAX_DESCRIBE_PER_FILE", "400"))
@@ -326,8 +328,16 @@ def handle_plan(job) -> None:
                 "text_overlay": {"role": sh.role},
             })
 
-    # A new plan replaces the old one (the user asked for it).
+    # A new plan replaces the old one (the user asked for it), made videos too.
+    old_files = [p for r in supa.select_many("video_reels", {"project_id": f"eq.{project['id']}"},
+                                             "id,render_path,thumbnail_path")
+                 for p in (r.get("render_path"), r.get("thumbnail_path")) if p]
     supa.delete("video_reels", {"project_id": f"eq.{project['id']}"})
+    if old_files:
+        try:
+            supa.remove(DERIVED, old_files)
+        except Exception as err:  # noqa: BLE001 — leftovers are harmless
+            log.warning("couldn't remove old reel files: %s", err)
     if reel_rows:
         supa.insert("video_reels", reel_rows)
         supa.insert("video_edit_decisions", decision_rows)

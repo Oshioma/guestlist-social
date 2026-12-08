@@ -490,28 +490,111 @@ export async function planReels(input: z.input<typeof PlanInput>): Promise<Resul
   return { ok: true };
 }
 
-export async function approvePlan(projectId: string): Promise<Result> {
+// Approve the plan (when approval is on) and make every reel that isn't made yet.
+export async function makeReels(projectId: string): Promise<Result> {
   await staff();
   const supabase = await createClient();
   const { count } = await supabase
     .from("video_reels")
     .select("id", { count: "exact", head: true })
     .eq("project_id", projectId);
-  if (!count) return { ok: false, error: "There's no plan to approve yet" };
+  if (!count) return { ok: false, error: "There's no plan yet" };
   const { error } = await supabase
     .from("video_projects")
-    .update({ plan_approved_at: new Date().toISOString(), status_message: "Plan approved" })
+    .update({ plan_approved_at: new Date().toISOString() })
     .eq("id", projectId);
   if (error) return { ok: false, error: error.message };
+  // Jobs are system-written: enqueue via the service role after the RLS check.
+  const admin = createAdminClient();
+  const { error: qErr } = await admin.rpc("video_enqueue_project_renders", { p_project: projectId });
+  if (qErr) return { ok: false, error: qErr.message };
+  await pokeVideoWorker();
   revalidatePath(`/video/projects/${projectId}`);
   return { ok: true };
 }
 
-// Editing the plan un-approves it, so nothing renders from a plan nobody saw.
-async function planEdited(projectId: string) {
+export async function approvePlan(projectId: string): Promise<Result> {
+  return makeReels(projectId);
+}
+
+// Make one reel again (after edits, or to retry a failure).
+export async function remakeReel(reelId: string): Promise<Result> {
+  await staff();
   const supabase = await createClient();
-  await supabase.from("video_projects").update({ plan_approved_at: null }).eq("id", projectId);
+  const { data: reel } = await supabase
+    .from("video_reels")
+    .select("id, project_id, version, status")
+    .eq("id", reelId)
+    .maybeSingle();
+  if (!reel) return { ok: false, error: "Reel not found" };
+  if (reel.status === "queued" || reel.status === "rendering") return { ok: true };
+  // New version: any older render still running is discarded by the worker.
+  await supabase
+    .from("video_reels")
+    .update({ version: Number(reel.version) + 1 })
+    .eq("id", reelId);
+  const admin = createAdminClient();
+  const { error } = await admin.rpc("video_enqueue_render", { p_reel: reelId });
+  if (error) return { ok: false, error: error.message };
+  await supabase
+    .from("video_projects")
+    .update({ status: "generating", status_message: "Making your reels", plan_approved_at: new Date().toISOString() })
+    .eq("id", reel.project_id);
+  await pokeVideoWorker();
+  revalidatePath(`/video/projects/${reel.project_id}`);
+  return { ok: true };
+}
+
+// A reel's plan changed: its made video (if any) is now out of date. The old
+// video stays viewable until it's made again.
+async function reelChanged(reelId: string, projectId: string) {
+  const supabase = await createClient();
+  const { data: r } = await supabase.from("video_reels").select("version").eq("id", reelId).maybeSingle();
+  if (r) {
+    await supabase
+      .from("video_reels")
+      .update({ version: Number(r.version) + 1, status: "planned", error: null })
+      .eq("id", reelId);
+  }
   revalidatePath(`/video/projects/${projectId}`);
+}
+
+const ReelTextInput = z.object({
+  reelId: z.string().uuid(),
+  hookText: z.string().trim().max(80),
+  ctaText: z.string().trim().max(80),
+  showText: z.boolean(),
+});
+
+// Review/edit the AI's on-screen text, and choose whether it's shown.
+export async function saveReelText(input: z.input<typeof ReelTextInput>): Promise<Result> {
+  await staff();
+  const parsed = ReelTextInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the text" };
+  const { reelId, hookText, ctaText, showText } = parsed.data;
+  const supabase = await createClient();
+  const { data: reel } = await supabase
+    .from("video_reels")
+    .select("id, project_id, settings")
+    .eq("id", reelId)
+    .maybeSingle();
+  if (!reel) return { ok: false, error: "Reel not found" };
+  const before = (reel.settings ?? {}) as Record<string, unknown>;
+  const settings = { ...before, hook_text: hookText, cta_text: ctaText, show_text: showText };
+  const { error } = await supabase.from("video_reels").update({ settings }).eq("id", reelId);
+  if (error) return { ok: false, error: error.message };
+  const changed =
+    before.hook_text !== hookText || before.cta_text !== ctaText || Boolean(before.show_text) !== showText;
+  if (changed) {
+    await logFeedback({
+      project_id: reel.project_id,
+      reel_id: reelId,
+      action: "text_edited",
+      detail: { hook_text: hookText, cta_text: ctaText, show_text: showText },
+    });
+    await reelChanged(reelId, reel.project_id);
+  }
+  return { ok: true };
 }
 
 async function logFeedback(row: {
@@ -533,14 +616,17 @@ export async function removeReel(reelId: string): Promise<Result> {
   const supabase = await createClient();
   const { data: reel } = await supabase
     .from("video_reels")
-    .select("id, project_id, title")
+    .select("id, project_id, title, render_path, thumbnail_path")
     .eq("id", reelId)
     .maybeSingle();
   if (!reel) return { ok: false, error: "Reel not found" };
   const { error } = await supabase.from("video_reels").delete().eq("id", reelId);
   if (error) return { ok: false, error: error.message };
+  // Its made video: staff checked and the row was visible through RLS.
+  const files = [reel.render_path, reel.thumbnail_path].filter(Boolean) as string[];
+  if (files.length) await createAdminClient().storage.from(DERIVED_BUCKET).remove(files);
   await logFeedback({ project_id: reel.project_id, action: "reel_removed", detail: { title: reel.title } });
-  await planEdited(reel.project_id);
+  revalidatePath(`/video/projects/${reel.project_id}`);
   return { ok: true };
 }
 
@@ -557,6 +643,6 @@ export async function removeShot(decisionId: string): Promise<Result> {
   const { error } = await supabase.from("video_edit_decisions").delete().eq("id", decisionId);
   if (error) return { ok: false, error: error.message };
   await logFeedback({ project_id: projectId, reel_id: d.reel_id, segment_id: d.segment_id, action: "removed" });
-  await planEdited(projectId);
+  await reelChanged(d.reel_id, projectId);
   return { ok: true };
 }
