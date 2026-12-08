@@ -7,6 +7,7 @@ import {
   listFailedJobs,
   listProjectAssets,
   listProjectReels,
+  exportDownloadUrl,
   listProjectSegments,
   listStylePresets,
 } from "@/lib/video/server";
@@ -36,6 +37,13 @@ export default async function VideoProjectPage({ params }: { params: Promise<{ i
   const segments = await listProjectSegments(project.id, assets);
   const reels = await listProjectReels(project.id, assets, segments);
   const plan = "generated_at" in project.plan ? (project.plan as PlanSummary) : null;
+  const exportUrl = await exportDownloadUrl(project, reels);
+  const reelJobs = Object.fromEntries(
+    jobs
+      .filter((j) => j.kind === "render" && j.reel_id)
+      .map((j) => [j.reel_id as string, { status: j.status, progress: j.progress, message: j.message }])
+  );
+  const exporting = jobs.some((j) => j.kind === "export");
   const report = "stats" in project.analysis ? (project.analysis as AnalysisReport) : null;
   const reportCurrent = report?.brief_version === project.brief_version;
   const analysing = jobs.filter((j) => j.kind === "analyse");
@@ -124,6 +132,9 @@ export default async function VideoProjectPage({ params }: { params: Promise<{ i
               canPlan={canPlan}
               planning={planning}
               blockedReason={blockedReason}
+              reelJobs={reelJobs}
+              exportUrl={exportUrl}
+              exporting={exporting}
             />
           </Card>
 

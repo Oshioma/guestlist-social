@@ -1,0 +1,201 @@
+"""Job handlers: render one reel, export a project (ZIP + usage report)."""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import logging
+import os
+import re
+import tempfile
+import zipfile
+from datetime import datetime, timezone
+
+from . import render
+from .media import MediaError
+
+log = logging.getLogger("gl_video")
+DERIVED = "video-derived"
+ORIGINALS = "video-originals"
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _slug(text: str, fallback: str = "reel") -> str:
+    s = re.sub(r"[^A-Za-z0-9]+", "-", text or "").strip("-")[:60]
+    return s or fallback
+
+
+def _source(supa, asset: dict) -> tuple[str, bool]:
+    """Best available source: the original, or the preview once the
+    original has been deleted after its retention period."""
+    if asset.get("storage_path") and not asset.get("original_deleted_at"):
+        return supa.signed_url(ORIGINALS, asset["storage_path"], 6 * 3600), False
+    if asset.get("proxy_path"):
+        return supa.signed_url(DERIVED, asset["proxy_path"], 6 * 3600), True
+    raise MediaError(f"The footage for {asset.get('original_filename', 'a shot')} is no longer available.")
+
+
+def handle_render(job) -> None:
+    supa = job.supa
+    reel = supa.select_one("video_reels", {"id": job.row["reel_id"]})
+    if not reel:
+        return
+    version = int((job.row.get("payload") or {}).get("version") or reel["version"])
+    if reel["version"] != version:
+        return  # superseded by a newer request; that job makes it
+    project = supa.select_one("video_projects", {"id": reel["project_id"]})
+    decisions = supa.select_many("video_edit_decisions", {"reel_id": f"eq.{reel['id']}", "order": "position"})
+    if not decisions:
+        raise MediaError("This reel has no shots. Add some to the plan first.")
+    supa.update("video_reels", {"id": reel["id"]}, {"status": "rendering", "error": None})
+
+    asset_ids = sorted({d["asset_id"] for d in decisions})
+    assets = {a["id"]: a for a in supa.select_many(
+        "video_assets", {"id": f"in.({','.join(asset_ids)})"},
+        "id,original_filename,storage_path,proxy_path,original_deleted_at,width,height,has_audio,metadata",
+    )}
+    settings = reel.get("settings") or {}
+    show_text = bool(settings.get("show_text"))
+    hook = (settings.get("hook_text") or "").strip() if show_text else ""
+    cta = (settings.get("cta_text") or "").strip() if show_text else ""
+
+    job.progress(3, "Getting the footage", force=True)
+    shots: list[render.Shot] = []
+    from_preview = set()
+    sources: dict[str, tuple[str, bool]] = {}
+    for i, d in enumerate(decisions):
+        a = assets.get(d["asset_id"])
+        if not a:
+            raise MediaError("A shot's footage was deleted. Remove it from the reel and try again.")
+        if a["id"] not in sources:
+            sources[a["id"]] = _source(supa, a)
+        src, is_preview = sources[a["id"]]
+        if is_preview:
+            from_preview.add(a.get("original_filename") or a["id"])
+        start, end = float(d["src_start_s"]), float(d["src_end_s"])
+        crop = d.get("crop") or {}
+        if "cx0" not in crop:
+            # Track on the preview: same framing as the original, much faster.
+            track_src = supa.signed_url(DERIVED, a["proxy_path"]) if a.get("proxy_path") else src
+            crop = render.track_subject(track_src, start, end - start)
+            supa.update("video_edit_decisions", {"id": d["id"]}, {"crop": crop})
+        text, pos = None, "top"
+        if i == 0 and hook:
+            text = hook
+        elif i == len(decisions) - 1 and cta:
+            text, pos = cta, "bottom"
+        meta = a.get("metadata") or {}
+        shots.append(render.Shot(
+            src=src, start_s=start, end_s=end,
+            src_w=int(a.get("width") or 1920), src_h=int(a.get("height") or 1080),
+            is_hdr=bool(meta.get("is_hdr")) and not is_preview,  # previews are already SDR
+            has_audio=bool(a.get("has_audio")),
+            crop=crop, enhance=d.get("enhance") or {}, audio=d.get("audio") or {},
+            text=text, text_pos=pos,
+        ))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = os.path.join(tmp, "reel.mp4")
+        duration = render.render_reel(
+            shots, reel.get("aspect_ratio") or "9:16", out,
+            on_progress=lambda f, m: job.progress(5 + int(f * 85), m),
+        )
+        cover = os.path.join(tmp, "cover.jpg")
+        render.poster(out, cover, at=min(0.6, duration / 2))
+
+        # Someone changed the reel while we worked → don't publish a stale cut.
+        latest = supa.select_one("video_reels", {"id": reel["id"]}, "version,render_path,thumbnail_path")
+        if not latest or latest["version"] != version:
+            return
+
+        job.progress(93, "Saving", force=True)
+        base = f"{project['client_id']}/{project['id']}/reels/{reel['id']}/v{version}"
+        supa.upload_file(DERIVED, f"{base}.mp4", out, "video/mp4")
+        supa.upload_file(DERIVED, f"{base}.jpg", cover, "image/jpeg")
+
+    old = [p for p in (latest.get("render_path"), latest.get("thumbnail_path"))
+           if p and not p.startswith(base)]
+    settings = dict(settings)
+    settings["made_from_preview"] = sorted(from_preview)
+    supa.update("video_reels", {"id": reel["id"]}, {
+        "status": "ready", "error": None, "render_path": f"{base}.mp4", "thumbnail_path": f"{base}.jpg",
+        "duration_s": duration, "rendered_at": now_iso(), "rendered_version": version, "settings": settings,
+    })
+    if old:
+        try:
+            supa.remove(DERIVED, old)
+        except Exception as err:  # noqa: BLE001 — leftovers are harmless; never fail a good render
+            log.warning("couldn't remove old render files: %s", err)
+
+
+def _usage_csv(reels: list[dict], decisions: list[dict], assets: dict[str, dict]) -> str:
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["reel", "shot", "source file", "from (s)", "to (s)", "length (s)", "fixes"])
+    by_reel: dict[str, list[dict]] = {}
+    for d in decisions:
+        by_reel.setdefault(d["reel_id"], []).append(d)
+    for r in reels:
+        for d in sorted(by_reel.get(r["id"], []), key=lambda x: x["position"]):
+            a = assets.get(d["asset_id"]) or {}
+            s, e = float(d["src_start_s"]), float(d["src_end_s"])
+            w.writerow([r["title"], d["position"] + 1, a.get("original_filename", ""), f"{s:.2f}", f"{e:.2f}",
+                        f"{e - s:.2f}", " ".join(k for k, v in (d.get("enhance") or {}).items() if v)])
+    return buf.getvalue()
+
+
+def handle_export(job) -> None:
+    supa = job.supa
+    project = supa.select_one("video_projects", {"id": job.row["project_id"]})
+    if not project:
+        return
+    for _attempt in range(2):  # a reel finishing mid-export → build once more
+        reels = [r for r in supa.select_many("video_reels", {"project_id": f"eq.{project['id']}",
+                                                             "order": "position"})
+                 if r.get("status") == "ready" and r.get("render_path")]
+        if not reels:
+            return
+        stamp = max(r.get("rendered_at") or "" for r in reels)
+        decisions = supa.select_many("video_edit_decisions",
+                                     {"reel_id": f"in.({','.join(r['id'] for r in reels)})"})
+        asset_ids = sorted({d["asset_id"] for d in decisions})
+        assets = {a["id"]: a for a in supa.select_many(
+            "video_assets", {"id": f"in.({','.join(asset_ids)})"}, "id,original_filename,duration_s")} \
+            if asset_ids else {}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            zpath = os.path.join(tmp, "reels.zip")
+            with zipfile.ZipFile(zpath, "w") as z:
+                for i, r in enumerate(reels):
+                    job.progress(5 + int(80 * i / len(reels)), f"Adding {r['title']}")
+                    local = os.path.join(tmp, f"{i}.mp4")
+                    supa.download(DERIVED, r["render_path"], local)
+                    z.write(local, f"{i + 1:02d} - {_slug(r['title'])}.mp4", compress_type=zipfile.ZIP_STORED)
+                    os.remove(local)
+                z.writestr("footage-usage.csv", _usage_csv(reels, decisions, assets),
+                           compress_type=zipfile.ZIP_DEFLATED)
+                report = {
+                    "project": project.get("name"),
+                    "generated_at": now_iso(),
+                    "reels": [{"title": r["title"], "theme": r.get("theme"), "purpose": r.get("purpose"),
+                               "duration_s": r.get("duration_s"), "aspect_ratio": r.get("aspect_ratio")}
+                              for r in reels],
+                    "analysis": {k: (project.get("analysis") or {}).get(k)
+                                 for k in ("stats", "missing", "excluded_reasons")},
+                    "plan": {k: (project.get("plan") or {}).get(k) for k in ("requested", "planned", "reason")},
+                }
+                z.writestr("project-report.json", json.dumps(report, indent=2, ensure_ascii=False),
+                           compress_type=zipfile.ZIP_DEFLATED)
+            job.progress(90, "Saving the ZIP", force=True)
+            path = f"{project['client_id']}/{project['id']}/export/{_slug(project.get('name') or 'reels', 'reels')}.zip"
+            supa.upload_file(DERIVED, path, zpath, "application/zip")
+
+        latest = [r for r in supa.select_many("video_reels", {"project_id": f"eq.{project['id']}"},
+                                              "id,status,rendered_at") if r.get("status") == "ready"]
+        if max((r.get("rendered_at") or "" for r in latest), default="") == stamp and len(latest) == len(reels):
+            break
+    supa.update("video_projects", {"id": project["id"]}, {"export_path": path, "export_at": now_iso()})

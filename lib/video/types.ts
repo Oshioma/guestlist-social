@@ -77,6 +77,8 @@ export type VideoProject = {
   brief_version: number;
   plan: PlanSummary | Record<string, never>;
   plan_approved_at: string | null;
+  export_path: string | null;
+  export_at: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -120,10 +122,26 @@ export type ReelView = {
   target_duration_s: number | null;
   duration_s: number | null;
   aspect_ratio: string;
-  status: string;
-  settings: { hook_text?: string; cta_text?: string; notes?: string[]; style?: string | null };
+  status: ReelStatus;
+  error: string | null;
+  version: number;
+  rendered_version: number | null;
+  rendered_at: string | null;
+  settings: {
+    hook_text?: string;
+    cta_text?: string;
+    show_text?: boolean;
+    notes?: string[];
+    style?: string | null;
+    made_from_preview?: string[];
+  };
+  play_url: string | null;
+  download_url: string | null;
+  poster_url: string | null;
   shots: ShotView[];
 };
+
+export type ReelStatus = "planned" | "queued" | "rendering" | "ready" | "failed";
 
 export const ROLE_LABEL: Record<string, string> = {
   hook: "Opening",

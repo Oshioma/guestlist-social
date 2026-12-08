@@ -2,9 +2,18 @@
 
 import { useEffect, useState, useTransition } from "react";
 import { clearDraft, readDraft, writeDraft } from "@/lib/draft-storage";
-import { FIX_LABEL, ROLE_LABEL, formatDuration, type PlanSummary, type ReelView, type ShotView } from "@/lib/video/types";
-import { approvePlan, planReels, removeReel, removeShot } from "../../actions";
+import {
+  FIX_LABEL,
+  ROLE_LABEL,
+  formatDuration,
+  type PlanSummary,
+  type ReelView,
+  type ShotView,
+} from "@/lib/video/types";
+import { makeReels, planReels, remakeReel, removeReel, removeShot, saveReelText } from "../../actions";
 import { Pill, inputCls, primaryBtn, secondaryBtn } from "../../_components/ui";
+
+type ReelJob = { status: string; progress: number; message: string | null };
 
 type Props = {
   projectId: string;
@@ -15,6 +24,9 @@ type Props = {
   canPlan: boolean;        // brief check done and current
   planning: boolean;       // a plan job is queued/running
   blockedReason: string | null;
+  reelJobs: Record<string, ReelJob>;
+  exportUrl: string | null;
+  exporting: boolean;
 };
 
 export default function ReelPlan(props: Props) {
@@ -55,6 +67,11 @@ export default function ReelPlan(props: Props) {
     );
 
   const showRec = plan && plan.requested && plan.planned < plan.requested && !plan.force_count && !dismissedRec;
+  const unmade = reels.filter((r) => r.status === "planned" || r.status === "failed");
+  const making = reels.some((r) => r.status === "queued" || r.status === "rendering");
+  const madeCount = reels.filter((r) => r.status === "ready").length;
+  const neverMade = reels.every((r) => !r.play_url);
+  const busy = pending || planning;
 
   return (
     <div className="space-y-4">
@@ -68,7 +85,7 @@ export default function ReelPlan(props: Props) {
               : "We'll group the best moments into distinct reels, each with its own story. You can review the plan before anything is made."}
           </p>
           <button className={primaryBtn} disabled={!canPlan || pending} onClick={() => replan()}>
-            {pending ? "Starting…" : "Make my reels"}
+            {pending ? "Starting…" : "Plan my reels"}
           </button>
           {!canPlan && blockedReason && <p className="text-xs text-zinc-500">{blockedReason}</p>}
         </div>
@@ -93,10 +110,38 @@ export default function ReelPlan(props: Props) {
             <button className={secondaryBtn} onClick={() => setDismissedRec(true)}>
               Keep {plan.planned}
             </button>
-            <button className={secondaryBtn} disabled={pending || planning} onClick={() => replan(true)}>
+            <button className={secondaryBtn} disabled={busy || making} onClick={() => replan(true)}>
               Make {plan.requested} anyway
             </button>
           </div>
+        </div>
+      )}
+
+      {/* The one main action: make what isn't made yet. */}
+      {reels.length > 0 && !planning && unmade.length > 0 && (
+        <div className="flex flex-wrap items-center gap-3 rounded-xl bg-zinc-50 p-4">
+          <button className={primaryBtn} disabled={busy || making} onClick={() => run(() => makeReels(projectId))}>
+            {neverMade
+              ? approvePlanFirst && !approved
+                ? `Approve plan & make ${reels.length === 1 ? "the reel" : `all ${reels.length} reels`}`
+                : `Make ${reels.length === 1 ? "the reel" : `all ${reels.length} reels`}`
+              : `Make ${unmade.length} changed reel${unmade.length === 1 ? "" : "s"}`}
+          </button>
+          <span className="text-xs text-zinc-500">
+            Usually a minute or two per reel. You can leave this page; it keeps going.
+          </span>
+        </div>
+      )}
+
+      {madeCount > 0 && (
+        <div className="flex flex-wrap items-center gap-3">
+          {props.exportUrl ? (
+            <a href={props.exportUrl} className={secondaryBtn}>
+              Download all ({madeCount}) as ZIP
+            </a>
+          ) : props.exporting || making ? (
+            <span className="text-sm text-zinc-500">Preparing the ZIP of all reels…</span>
+          ) : null}
         </div>
       )}
 
@@ -105,12 +150,15 @@ export default function ReelPlan(props: Props) {
           key={r.id}
           reel={r}
           index={i}
-          busy={pending || planning}
+          job={props.reelJobs[r.id]}
+          busy={busy}
           onPlay={setPreview}
           onRemoveShot={(id) => run(() => removeShot(id))}
+          onRemake={() => run(() => remakeReel(r.id))}
           onRemoveReel={() => {
-            if (confirm(`Remove "${r.title}" from the plan?`)) run(() => removeReel(r.id));
+            if (confirm(`Remove "${r.title}"? Its made video is deleted too.`)) run(() => removeReel(r.id));
           }}
+          onError={setError}
         />
       ))}
 
@@ -130,7 +178,7 @@ export default function ReelPlan(props: Props) {
       {reels.length > 0 && (
         <div className="space-y-3 border-t border-zinc-100 pt-4">
           <label className="block text-sm font-medium" htmlFor="replan">
-            Want something different?
+            Want a different plan?
           </label>
           <textarea
             id="replan"
@@ -144,22 +192,16 @@ export default function ReelPlan(props: Props) {
           <div className="flex flex-wrap items-center gap-2">
             <button
               className={secondaryBtn}
-              disabled={pending || planning || !canPlan}
+              disabled={busy || making || !canPlan}
               onClick={() => {
-                if (confirm("Re-plan? This replaces the current plan, including any shots you removed.")) replan();
+                if (confirm("Re-plan? This replaces every reel, including made videos and your edits.")) replan();
               }}
             >
               Re-plan
             </button>
-            {approvePlanFirst && !approved && (
-              <button className={primaryBtn} disabled={pending || planning} onClick={() => run(() => approvePlan(projectId))}>
-                Approve plan
-              </button>
-            )}
             {approved && <Pill tone="green">Plan approved</Pill>}
           </div>
           {!canPlan && blockedReason && <p className="text-xs text-zinc-500">{blockedReason}</p>}
-          <p className="text-xs text-zinc-500">Rendering the finished reels arrives in the next update.</p>
         </div>
       )}
 
@@ -195,24 +237,38 @@ export default function ReelPlan(props: Props) {
   );
 }
 
+const ASPECT_CLASS: Record<string, string> = {
+  "9:16": "aspect-[9/16] w-48",
+  "1:1": "aspect-square w-60",
+  "16:9": "aspect-video w-80",
+};
+
 function ReelCard({
   reel,
   index,
+  job,
   busy,
   onPlay,
   onRemoveShot,
+  onRemake,
   onRemoveReel,
+  onError,
 }: {
   reel: ReelView;
   index: number;
+  job?: ReelJob;
   busy: boolean;
   onPlay: (s: ShotView) => void;
   onRemoveShot: (id: string) => void;
+  onRemake: () => void;
   onRemoveReel: () => void;
+  onError: (e: string) => void;
 }) {
   const dur = Math.round(reel.duration_s ?? 0);
-  const hook = reel.settings.hook_text?.trim();
-  const cta = reel.settings.cta_text?.trim();
+  const working = reel.status === "queued" || reel.status === "rendering";
+  const outdated = Boolean(reel.play_url) && reel.status === "planned";
+  const [editingText, setEditingText] = useState(false);
+
   return (
     <div className="space-y-3 rounded-xl border border-zinc-200 p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -225,68 +281,255 @@ function ReelCard({
           {reel.purpose && <p className="text-sm text-zinc-600">{reel.purpose}</p>}
         </div>
         <div className="flex items-center gap-2 text-sm text-zinc-500">
+          <ReelStatusPill reel={reel} job={job} outdated={outdated} />
           <span>
             {dur}s{reel.target_duration_s ? ` of ${reel.target_duration_s}s` : ""} · {reel.shots.length} shots ·{" "}
             {reel.aspect_ratio}
           </span>
-          <button className="text-xs text-zinc-400 hover:text-rose-600 disabled:opacity-40" disabled={busy} onClick={onRemoveReel}>
-            Remove
-          </button>
         </div>
       </div>
 
-      {(hook || cta) && (
-        <div className="flex flex-wrap gap-2 text-xs text-zinc-600">
-          {hook && <span className="rounded-lg bg-zinc-50 px-2 py-1">Suggested opening text: “{hook}”</span>}
-          {cta && <span className="rounded-lg bg-zinc-50 px-2 py-1">Closing: “{cta}”</span>}
+      {working && (
+        <div className="space-y-1">
+          <div className="flex justify-between text-xs text-zinc-600">
+            <span>{job?.message ?? (reel.status === "queued" ? "Waiting to start" : "Making")}…</span>
+            {job?.progress ? <span>{job.progress}%</span> : null}
+          </div>
+          <div className="h-1.5 overflow-hidden rounded-full bg-zinc-100">
+            <div
+              className={`h-full rounded-full bg-zinc-900 transition-all ${job?.progress ? "" : "w-1/4 animate-pulse"}`}
+              style={job?.progress ? { width: `${Math.max(3, job.progress)}%` } : undefined}
+            />
+          </div>
         </div>
       )}
-      {(reel.settings.notes ?? []).map((n) => (
-        <p key={n} className="text-xs text-amber-800">
-          {n}
-        </p>
-      ))}
+      {reel.status === "failed" && reel.error && (
+        <p className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">Couldn&apos;t make this reel: {reel.error}</p>
+      )}
 
-      <div className="flex gap-2 overflow-x-auto pb-1">
-        {reel.shots.map((s) => (
-          <div key={s.id} className="group relative w-32 shrink-0">
-            <button
-              type="button"
-              className="relative block aspect-video w-full overflow-hidden rounded-lg bg-zinc-100"
-              onClick={() => onPlay(s)}
-              disabled={!s.preview_url}
-              title={s.description ?? undefined}
-            >
-              {s.thumbnail_url && (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={s.thumbnail_url} alt="" loading="lazy" className="h-full w-full object-cover" />
+      <div className="flex flex-wrap gap-4">
+        {reel.play_url && (
+          <div className="space-y-2">
+            <StableVideo
+              key={`${reel.id}:${reel.rendered_version}`}
+              src={reel.play_url}
+              poster={reel.poster_url}
+              className={`${ASPECT_CLASS[reel.aspect_ratio] ?? ASPECT_CLASS["9:16"]} rounded-xl bg-black object-contain ${outdated ? "opacity-60" : ""}`}
+            />
+            <div className="flex flex-wrap gap-2">
+              {reel.download_url && (
+                <a href={reel.download_url} className={secondaryBtn}>
+                  Download
+                </a>
               )}
-              <span className="absolute bottom-1 right-1 rounded bg-black/70 px-1 text-[10px] font-medium text-white">
-                {(s.src_end_s - s.src_start_s).toFixed(1)}s
-              </span>
-            </button>
-            <button
-              type="button"
-              aria-label="Remove this shot"
-              className="absolute right-1 top-1 hidden h-5 w-5 items-center justify-center rounded-full bg-black/70 text-xs text-white group-hover:flex disabled:opacity-40"
-              disabled={busy}
-              onClick={() => onRemoveShot(s.id)}
-            >
-              ×
-            </button>
-            <div className="mt-1 truncate text-[11px] text-zinc-500" title={`${s.filename} ${formatDuration(s.src_start_s)}`}>
-              {s.role && ROLE_LABEL[s.role] ? `${ROLE_LABEL[s.role]} · ` : ""}
-              {s.filename} {formatDuration(s.src_start_s)}
             </div>
-            {Object.keys(s.enhance).length > 0 && (
-              <div className="truncate text-[10px] text-zinc-400">
-                {Object.keys(s.enhance)
-                  .map((k) => FIX_LABEL[k]?.replace("can ", "") ?? k)
-                  .join(", ")}
-              </div>
+            {outdated && <p className="text-xs text-amber-800">Changed since this was made.</p>}
+            {(reel.settings.made_from_preview ?? []).length > 0 && (
+              <p className="max-w-48 text-xs text-zinc-500">
+                Made from the preview copy: the original of {reel.settings.made_from_preview!.join(", ")} was deleted
+                after 90 days.
+              </p>
             )}
           </div>
-        ))}
+        )}
+
+        <div className="min-w-0 flex-1 space-y-3">
+          <TextSettings reel={reel} editing={editingText} setEditing={setEditingText} busy={busy || working} onError={onError} />
+
+          {(reel.settings.notes ?? []).map((n) => (
+            <p key={n} className="text-xs text-amber-800">
+              {n}
+            </p>
+          ))}
+
+          <div className="flex gap-2 overflow-x-auto pb-1">
+            {reel.shots.map((s) => (
+              <div key={s.id} className="group relative w-28 shrink-0">
+                <button
+                  type="button"
+                  className="relative block aspect-video w-full overflow-hidden rounded-lg bg-zinc-100"
+                  onClick={() => onPlay(s)}
+                  disabled={!s.preview_url}
+                  title={s.description ?? undefined}
+                >
+                  {s.thumbnail_url && (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={s.thumbnail_url} alt="" loading="lazy" className="h-full w-full object-cover" />
+                  )}
+                  <span className="absolute bottom-1 right-1 rounded bg-black/70 px-1 text-[10px] font-medium text-white">
+                    {(s.src_end_s - s.src_start_s).toFixed(1)}s
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="Remove this shot"
+                  className="absolute right-1 top-1 hidden h-5 w-5 items-center justify-center rounded-full bg-black/70 text-xs text-white group-hover:flex disabled:opacity-40"
+                  disabled={busy || reel.shots.length <= 1}
+                  onClick={() => onRemoveShot(s.id)}
+                >
+                  ×
+                </button>
+                <div className="mt-1 truncate text-[11px] text-zinc-500" title={`${s.filename} ${formatDuration(s.src_start_s)}`}>
+                  {s.role && ROLE_LABEL[s.role] ? `${ROLE_LABEL[s.role]} · ` : ""}
+                  {s.filename} {formatDuration(s.src_start_s)}
+                </div>
+                {Object.keys(s.enhance).length > 0 && (
+                  <div className="truncate text-[10px] text-zinc-400">
+                    {Object.keys(s.enhance)
+                      .map((k) => FIX_LABEL[k]?.replace("can ", "") ?? k)
+                      .join(", ")}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap gap-3 text-xs">
+            {(reel.status === "ready" || reel.status === "failed" || outdated) && (
+              <button className="font-medium text-zinc-900 underline disabled:opacity-40" disabled={busy} onClick={onRemake}>
+                {reel.status === "failed" ? "Try again" : outdated ? "Make again with changes" : "Make again"}
+              </button>
+            )}
+            <button className="text-zinc-400 hover:text-rose-600 disabled:opacity-40" disabled={busy} onClick={onRemoveReel}>
+              Remove reel
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// The page refreshes while work is running, and every refresh signs fresh
+// URLs. Keep the first URL for a given made version so playback isn't reset.
+function StableVideo({ src, poster, className }: { src: string; poster: string | null; className: string }) {
+  const [stable] = useState({ src, poster });
+  return (
+    <video
+      src={stable.src}
+      poster={stable.poster ?? undefined}
+      controls
+      playsInline
+      preload="none"
+      className={className}
+    />
+  );
+}
+
+function ReelStatusPill({ reel, job, outdated }: { reel: ReelView; job?: ReelJob; outdated: boolean }) {
+  if (reel.status === "ready") return <Pill tone="green">Ready</Pill>;
+  if (reel.status === "failed") return <Pill tone="red">Couldn&apos;t make</Pill>;
+  if (reel.status === "rendering" || job?.status === "running") return <Pill tone="blue">Making</Pill>;
+  if (reel.status === "queued") return <Pill tone="grey">Queued</Pill>;
+  if (outdated) return <Pill tone="amber">Changed</Pill>;
+  return <Pill>Planned</Pill>;
+}
+
+// Review/edit the suggested opening line and CTA; off by default (captions
+// are optional in v1). Typed-but-unsaved text survives a refresh.
+function TextSettings({
+  reel,
+  editing,
+  setEditing,
+  busy,
+  onError,
+}: {
+  reel: ReelView;
+  editing: boolean;
+  setEditing: (v: boolean) => void;
+  busy: boolean;
+  onError: (e: string) => void;
+}) {
+  const saved = {
+    hook: reel.settings.hook_text ?? "",
+    cta: reel.settings.cta_text ?? "",
+    show: Boolean(reel.settings.show_text),
+  };
+  const key = `video-reel-text:${reel.id}`;
+  const [form, setForm] = useState(saved);
+  const [pending, start] = useTransition();
+
+  useEffect(() => {
+    const d = readDraft<typeof saved>(key);
+    if (d) {
+      setForm(d);
+      setEditing(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  useEffect(() => {
+    if (!editing) return;
+    if (form.hook === saved.hook && form.cta === saved.cta && form.show === saved.show) clearDraft(key);
+    else writeDraft(key, form);
+  }, [editing, form, key, saved.hook, saved.cta, saved.show]);
+
+  if (!editing) {
+    return (
+      <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-600">
+        {saved.show && (saved.hook || saved.cta) ? (
+          <>
+            {saved.hook && <span className="rounded-lg bg-zinc-50 px-2 py-1">Opening text: “{saved.hook}”</span>}
+            {saved.cta && <span className="rounded-lg bg-zinc-50 px-2 py-1">Closing text: “{saved.cta}”</span>}
+          </>
+        ) : (
+          <span className="text-zinc-400">
+            No on-screen text{saved.hook ? ` (suggested: “${saved.hook}”)` : ""}
+          </span>
+        )}
+        <button className="font-medium text-zinc-900 underline disabled:opacity-40" disabled={busy} onClick={() => setEditing(true)}>
+          Edit text
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-2 rounded-lg border border-zinc-200 p-3">
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={form.show} onChange={(e) => setForm({ ...form, show: e.target.checked })} />
+        Show text on the video
+      </label>
+      <input
+        className={inputCls}
+        maxLength={80}
+        placeholder="Opening line (shown over the first shot)"
+        value={form.hook}
+        onChange={(e) => setForm({ ...form, hook: e.target.value })}
+      />
+      <input
+        className={inputCls}
+        maxLength={80}
+        placeholder="Closing call to action (over the last shot)"
+        value={form.cta}
+        onChange={(e) => setForm({ ...form, cta: e.target.value })}
+      />
+      <div className="flex gap-2">
+        <button
+          className={secondaryBtn}
+          disabled={pending}
+          onClick={() =>
+            start(async () => {
+              const r = await saveReelText({ reelId: reel.id, hookText: form.hook, ctaText: form.cta, showText: form.show });
+              if (!r.ok) onError(r.error);
+              else {
+                clearDraft(key);
+                setEditing(false);
+              }
+            })
+          }
+        >
+          {pending ? "Saving…" : "Save text"}
+        </button>
+        <button
+          className="text-sm text-zinc-500 underline"
+          onClick={() => {
+            clearDraft(key);
+            setForm(saved);
+            setEditing(false);
+          }}
+        >
+          Cancel
+        </button>
       </div>
     </div>
   );
