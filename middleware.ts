@@ -4,8 +4,8 @@ import { updateSession } from "./lib/supabase/middleware";
 
 // Anything under one of these prefixes requires a logged-in user. The role
 // gating below additionally restricts each prefix to admins or clients.
-const PROTECTED_PREFIXES = ["/app", "/admin-panel", "/portal", "/proofer"];
-const ADMIN_PREFIXES = ["/app", "/admin-panel", "/proofer"];
+const PROTECTED_PREFIXES = ["/app", "/admin-panel", "/portal", "/proofer", "/video"];
+const ADMIN_PREFIXES = ["/app", "/admin-panel", "/proofer", "/video"];
 
 // Hosts that serve the standalone Proofer at their own root. On these hosts the
 // Proofer route tree (which physically lives under /proofer) is exposed with
@@ -65,7 +65,8 @@ export async function middleware(request: NextRequest) {
     // below keep posters off it and clients on their own account).
     if (
       path.startsWith("/admin-panel") ||
-      path.startsWith("/app")
+      path.startsWith("/app") ||
+      path.startsWith("/video")
     ) {
       const url = request.nextUrl.clone();
       url.pathname = "/";
@@ -208,7 +209,9 @@ export async function middleware(request: NextRequest) {
     if (
       path.startsWith("/app") ||
       path.startsWith("/admin-panel") ||
-      path.startsWith("/portal")
+      path.startsWith("/portal") ||
+      // The video editor is agency-staff only in v1.
+      path.startsWith("/video")
     ) {
       const url = request.nextUrl.clone();
       url.pathname = "/proofer";
@@ -293,5 +296,7 @@ export const config = {
     "/connect",
     "/magic",
     "/magic/:path*",
+    "/video",
+    "/video/:path*",
   ],
 };
