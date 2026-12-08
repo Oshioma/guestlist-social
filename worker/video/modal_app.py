@@ -1,0 +1,49 @@
+"""Modal deployment for the Guestlist Social video worker.
+
+Deploy:   modal deploy modal_app.py
+Secret:   modal secret create guestlist-video \
+            SUPABASE_URL=... SUPABASE_SERVICE_ROLE_KEY=... VIDEO_WORKER_SECRET=...
+
+The `dispatch` web endpoint is what Supabase cron (video-dispatch, every
+minute) and the app call. It only starts a runner; runners claim work from the
+database queue, so extra pokes are harmless.
+"""
+
+import hmac
+import os
+
+import modal
+from fastapi import Header, HTTPException  # pip install modal fastapi (deploy machine)
+
+app = modal.App("guestlist-video")
+
+image = (
+    modal.Image.debian_slim(python_version="3.12")
+    .apt_install("ffmpeg")
+    .pip_install("requests==2.32.3", "fastapi[standard]==0.115.6")
+    .add_local_python_source("gl_video")
+)
+
+secret = modal.Secret.from_name("guestlist-video")
+
+
+@app.function(image=image, secrets=[secret], cpu=4.0, memory=8192, timeout=3600, max_containers=6)
+def run_jobs() -> int:
+    import logging
+
+    from gl_video.jobs import drain
+    from gl_video.supa import Supa
+
+    logging.basicConfig(level=logging.INFO)
+    return drain(Supa())
+
+
+@app.function(image=image, secrets=[secret])
+@modal.fastapi_endpoint(method="POST")
+def dispatch(authorization: str | None = Header(default=None)):
+    expected = os.environ.get("VIDEO_WORKER_SECRET", "")
+    got = (authorization or "").removeprefix("Bearer ").strip()
+    if not expected or not hmac.compare_digest(got, expected):
+        raise HTTPException(status_code=401, detail="unauthorised")
+    run_jobs.spawn()
+    return {"ok": True}

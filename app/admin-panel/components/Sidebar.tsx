@@ -27,6 +27,7 @@ const PUBLISHER_ITEMS: NavItem[] = [
   { label: "Client view", href: "/portal" },
   { label: "Ideas", href: "/app/ideas" },
   { label: "Content Dashboard", href: "/app/content" },
+  { label: "Video editor", href: "/video" },
 ];
 
 function buildNavGroups(canRunAds: boolean, isAdmin: boolean): NavGroup[] {

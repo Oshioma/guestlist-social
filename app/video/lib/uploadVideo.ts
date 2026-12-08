@@ -1,0 +1,108 @@
+"use client";
+
+import * as tus from "tus-js-client";
+import { createClient } from "@/lib/supabase/client";
+import {
+  ORIGINALS_BUCKET,
+  VIDEO_EXTENSIONS,
+  VIDEO_MAX_BYTES,
+  VIDEO_MIME_BY_EXT,
+  formatBytes,
+} from "@/lib/video/types";
+
+// Originals go browser → Supabase Storage directly over TUS (resumable, 6 MB
+// chunks), so multi-GB camera files never touch Vercel. The bucket is private.
+const CHUNK = 6 * 1024 * 1024;
+
+export function videoExtension(file: File): string {
+  return file.name.split(".").pop()?.toLowerCase() ?? "";
+}
+
+/** Returns an error message, or null when the file can be uploaded. */
+export function validateVideoFile(file: File): string | null {
+  const ext = videoExtension(file);
+  if (!(VIDEO_EXTENSIONS as readonly string[]).includes(ext)) {
+    return "Only MP4, MOV and WebM videos are supported";
+  }
+  if (file.size <= 0) return "This file is empty";
+  if (file.size > VIDEO_MAX_BYTES) return `Too large — the limit is ${formatBytes(VIDEO_MAX_BYTES)}`;
+  return null;
+}
+
+export type UploadHandle = {
+  promise: Promise<{ storagePath: string; mimeType: string }>;
+  abort: () => void;
+};
+
+export function startVideoUpload(
+  file: File,
+  clientId: number,
+  projectId: string,
+  onProgress: (percent: number) => void
+): UploadHandle {
+  let upload: tus.Upload | null = null;
+  let aborted = false;
+
+  const promise = (async () => {
+    const supabase = createClient();
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    if (!session) throw new Error("You've been signed out — sign in and try again");
+
+    const ext = videoExtension(file);
+    const mimeType = file.type || VIDEO_MIME_BY_EXT[ext] || "video/mp4";
+    const id =
+      typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const storagePath = `${clientId}/${projectId}/${id}.${ext}`;
+
+    await new Promise<void>((resolve, reject) => {
+      upload = new tus.Upload(file, {
+        endpoint: `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/upload/resumable`,
+        retryDelays: [0, 3000, 5000, 10000, 20000, 30000],
+        headers: { authorization: `Bearer ${session.access_token}`, "x-upsert": "false" },
+        uploadDataDuringCreation: true,
+        removeFingerprintOnSuccess: true,
+        metadata: {
+          bucketName: ORIGINALS_BUCKET,
+          objectName: storagePath,
+          contentType: mimeType,
+          cacheControl: "3600",
+        },
+        chunkSize: CHUNK,
+        onError: (err) => reject(err),
+        onProgress: (sent, total) => {
+          if (total > 0) onProgress(Math.min(99, Math.round((sent / total) * 100)));
+        },
+        onSuccess: () => resolve(),
+      });
+      if (aborted) return reject(new Error("Cancelled"));
+      upload.start();
+    });
+
+    onProgress(100);
+    return { storagePath, mimeType };
+  })();
+
+  return {
+    promise,
+    abort: () => {
+      aborted = true;
+      void upload?.abort(true);
+    },
+  };
+}
+
+export function friendlyUploadError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/cancel/i.test(msg)) return "Cancelled";
+  if (/413|payload too large|maximum allowed size/i.test(msg)) {
+    return "Storage rejected the file size — the project's upload limit needs raising";
+  }
+  if (/mime|415/i.test(msg)) return "This video type isn't accepted";
+  if (/401|403|row-level security/i.test(msg)) return "Not allowed to upload — try signing in again";
+  if (/network|failed to fetch/i.test(msg)) return "Connection lost — try again";
+  return "Upload failed — try again";
+}

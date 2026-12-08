@@ -1,0 +1,357 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
+import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { getMemberAccess } from "@/lib/auth/permissions";
+import { pokeVideoWorker } from "@/lib/video/worker";
+import {
+  ASPECTS,
+  DERIVED_BUCKET,
+  ORIGINALS_BUCKET,
+  RETENTION_DAYS,
+  VIDEO_EXTENSIONS,
+  VIDEO_MAX_BYTES,
+} from "@/lib/video/types";
+
+type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string };
+
+async function staff() {
+  const access = await getMemberAccess();
+  if (!access) throw new Error("Not allowed");
+  return access;
+}
+
+const text = (max: number) => z.string().trim().max(max).default("");
+
+const ProjectInput = z.object({
+  clientId: z.coerce.number().int().positive(),
+  name: z.string().trim().min(1, "Give the project a name").max(140),
+  objective: z.string().trim().max(80).nullable().default(null),
+  brief: text(5000),
+  mustHave: text(3000),
+  avoid: text(3000),
+  keyMessages: text(2000),
+  audience: text(1000),
+  callToAction: text(200),
+  extraNotes: text(3000),
+  reelCount: z.number().int().min(1).max(20).nullable(),
+  reelDurationS: z.number().int().min(5).max(600).nullable(),
+  aspectRatio: z.enum(ASPECTS),
+  stylePresetId: z.string().uuid().nullable(),
+  allowReuse: z.boolean(),
+  approvePlanFirst: z.boolean(),
+});
+
+export type ProjectInputT = z.input<typeof ProjectInput>;
+
+function toRow(p: z.output<typeof ProjectInput>) {
+  return {
+    client_id: p.clientId,
+    name: p.name,
+    objective: p.objective || null,
+    brief: p.brief,
+    must_have: p.mustHave,
+    avoid: p.avoid,
+    key_messages: p.keyMessages,
+    audience: p.audience,
+    call_to_action: p.callToAction,
+    extra_notes: p.extraNotes,
+    reel_count: p.reelCount,
+    reel_duration_s: p.reelDurationS,
+    aspect_ratio: p.aspectRatio,
+    style_preset_id: p.stylePresetId,
+    allow_reuse: p.allowReuse,
+    approve_plan_first: p.approvePlanFirst,
+  };
+}
+
+export async function createVideoProject(input: ProjectInputT): Promise<Result<{ id: string }>> {
+  const access = await staff();
+  const parsed = ProjectInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the form" };
+
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("video_projects")
+    .insert({ ...toRow(parsed.data), created_by: access.userId })
+    .select("id")
+    .single();
+  if (error || !data) return { ok: false, error: error?.message ?? "Could not create the project" };
+  revalidatePath("/video");
+  return { ok: true, id: data.id as string };
+}
+
+export async function updateVideoProject(id: string, input: ProjectInputT): Promise<Result> {
+  await staff();
+  const parsed = ProjectInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the form" };
+  const supabase = await createClient();
+  const { error } = await supabase.from("video_projects").update(toRow(parsed.data)).eq("id", id);
+  if (error) return { ok: false, error: error.message };
+  revalidatePath(`/video/projects/${id}`);
+  return { ok: true };
+}
+
+export async function archiveVideoProject(id: string): Promise<Result> {
+  await staff();
+  const supabase = await createClient();
+  const { error } = await supabase.from("video_projects").update({ status: "archived" }).eq("id", id);
+  if (error) return { ok: false, error: error.message };
+  revalidatePath("/video");
+  return { ok: true };
+}
+
+// ── Footage ────────────────────────────────────────────────────────────────
+
+const RegisterInput = z.object({
+  projectId: z.string().uuid(),
+  storagePath: z.string().min(1).max(500),
+  filename: z.string().trim().min(1).max(300),
+  sizeBytes: z.number().int().positive().max(VIDEO_MAX_BYTES),
+  mimeType: z.string().max(100).nullable(),
+});
+
+// Called after the browser finishes uploading the original straight to
+// Storage. Inserting the row enqueues the ingest job (DB trigger).
+export async function registerVideoAsset(
+  input: z.input<typeof RegisterInput>
+): Promise<Result<{ id: string }>> {
+  const access = await staff();
+  const parsed = RegisterInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "That upload didn't look right" };
+  const { projectId, storagePath, filename, sizeBytes, mimeType } = parsed.data;
+
+  const ext = filename.split(".").pop()?.toLowerCase() ?? "";
+  if (!(VIDEO_EXTENSIONS as readonly string[]).includes(ext)) {
+    return { ok: false, error: "Only MP4, MOV and WebM videos are supported" };
+  }
+
+  const supabase = await createClient();
+  const { data: project } = await supabase
+    .from("video_projects")
+    .select("id, client_id")
+    .eq("id", projectId)
+    .maybeSingle();
+  if (!project) return { ok: false, error: "Project not found" };
+
+  // The object must live under this project's folder — stops a crafted call
+  // from registering someone else's file.
+  if (!storagePath.startsWith(`${project.client_id}/${projectId}/`)) {
+    return { ok: false, error: "Upload path doesn't match the project" };
+  }
+
+  const { data, error } = await supabase
+    .from("video_assets")
+    .insert({
+      client_id: project.client_id,
+      project_id: projectId,
+      storage_path: storagePath,
+      original_filename: filename,
+      size_bytes: sizeBytes,
+      mime_type: mimeType,
+      uploaded_by: access.userId,
+    })
+    .select("id")
+    .single();
+  if (error || !data) return { ok: false, error: error?.message ?? "Could not save the upload" };
+
+  await pokeVideoWorker();
+  revalidatePath(`/video/projects/${projectId}`);
+  return { ok: true, id: data.id as string };
+}
+
+export async function removeVideoAsset(assetId: string): Promise<Result> {
+  await staff();
+  const supabase = await createClient();
+  const { data: asset } = await supabase
+    .from("video_assets")
+    .select("id, project_id, storage_path, proxy_path, thumbnail_path, original_deleted_at")
+    .eq("id", assetId)
+    .maybeSingle();
+  if (!asset) return { ok: false, error: "File not found" };
+
+  const { count } = await supabase
+    .from("video_edit_decisions")
+    .select("id", { count: "exact", head: true })
+    .eq("asset_id", assetId);
+  if ((count ?? 0) > 0) {
+    return { ok: false, error: "This footage is used in a reel. Remove it from the reel first." };
+  }
+
+  const { error } = await supabase.from("video_assets").delete().eq("id", assetId);
+  if (error) return { ok: false, error: error.message };
+
+  // Files: staff checked above and the row was visible through RLS.
+  const admin = createAdminClient();
+  if (!asset.original_deleted_at) {
+    await admin.storage.from(ORIGINALS_BUCKET).remove([asset.storage_path as string]);
+  }
+  const derived = [asset.proxy_path, asset.thumbnail_path].filter(Boolean) as string[];
+  if (derived.length) await admin.storage.from(DERIVED_BUCKET).remove(derived);
+
+  if (asset.project_id) revalidatePath(`/video/projects/${asset.project_id}`);
+  return { ok: true };
+}
+
+export async function retryVideoAsset(assetId: string): Promise<Result> {
+  await staff();
+  const supabase = await createClient();
+  const { data: asset } = await supabase
+    .from("video_assets")
+    .select("id, project_id, status")
+    .eq("id", assetId)
+    .maybeSingle();
+  if (!asset) return { ok: false, error: "File not found" };
+  if (asset.status !== "failed") return { ok: true };
+
+  // Jobs are system-written (RLS gives staff read-only), so enqueue through
+  // the service role after the visibility check above.
+  const admin = createAdminClient();
+  await admin.from("video_assets").update({ status: "uploaded", error: null }).eq("id", assetId);
+  const { error } = await admin.rpc("video_enqueue_job", {
+    p_kind: "ingest",
+    p_dedupe: `ingest:${assetId}`,
+    p_project: asset.project_id,
+    p_asset: assetId,
+  });
+  if (error) return { ok: false, error: error.message };
+  await pokeVideoWorker();
+  if (asset.project_id) revalidatePath(`/video/projects/${asset.project_id}`);
+  return { ok: true };
+}
+
+// ── Retention (90 days, with a backup prompt) ──────────────────────────────
+
+const IdList = z.array(z.string().uuid()).min(1).max(200);
+
+export async function keepOriginalsLonger(assetIds: string[]): Promise<Result> {
+  await staff();
+  const ids = IdList.safeParse(assetIds);
+  if (!ids.success) return { ok: false, error: "Nothing selected" };
+  const supabase = await createClient();
+  const until = new Date(Date.now() + RETENTION_DAYS * 86400_000).toISOString();
+  const { error } = await supabase
+    .from("video_assets")
+    .update({ retain_until: until })
+    .in("id", ids.data)
+    .is("original_deleted_at", null);
+  if (error) return { ok: false, error: error.message };
+  revalidatePath("/video");
+  return { ok: true };
+}
+
+export async function getOriginalDownloadLinks(
+  assetIds: string[]
+): Promise<Result<{ links: { id: string; filename: string; url: string }[] }>> {
+  await staff();
+  const ids = IdList.safeParse(assetIds);
+  if (!ids.success) return { ok: false, error: "Nothing selected" };
+  const supabase = await createClient();
+  const { data } = await supabase
+    .from("video_assets")
+    .select("id, storage_path, original_filename")
+    .in("id", ids.data)
+    .is("original_deleted_at", null);
+  const links: { id: string; filename: string; url: string }[] = [];
+  for (const a of (data ?? []) as { id: string; storage_path: string; original_filename: string }[]) {
+    const { data: s } = await supabase.storage
+      .from(ORIGINALS_BUCKET)
+      .createSignedUrl(a.storage_path, 60 * 60, { download: a.original_filename });
+    if (s?.signedUrl) links.push({ id: a.id, filename: a.original_filename, url: s.signedUrl });
+  }
+  return { ok: true, links };
+}
+
+// ── Client video settings ──────────────────────────────────────────────────
+
+const SettingsInput = z.object({
+  clientId: z.number().int().positive(),
+  tone: z.array(z.string().trim().min(1).max(40)).max(12),
+  editingNotes: text(4000),
+  avoidNotes: text(4000),
+  defaultAspect: z.enum(ASPECTS),
+  defaultDurationS: z.number().int().min(5).max(600).nullable(),
+  keepNaturalAudio: z.boolean(),
+});
+
+export async function saveClientVideoSettings(input: z.input<typeof SettingsInput>): Promise<Result> {
+  await staff();
+  const parsed = SettingsInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the form" };
+  const s = parsed.data;
+  const supabase = await createClient();
+  const { error } = await supabase.from("video_client_settings").upsert({
+    client_id: s.clientId,
+    tone: s.tone,
+    editing_notes: s.editingNotes,
+    avoid_notes: s.avoidNotes,
+    default_aspect: s.defaultAspect,
+    default_duration_s: s.defaultDurationS,
+    keep_natural_audio: s.keepNaturalAudio,
+  });
+  if (error) return { ok: false, error: error.message };
+  revalidatePath(`/video/clients/${s.clientId}`);
+  return { ok: true };
+}
+
+export async function resetLearnedPreferences(clientId: number): Promise<Result> {
+  await staff();
+  const supabase = await createClient();
+  const { error } = await supabase
+    .from("video_client_settings")
+    .update({ learned: {} })
+    .eq("client_id", clientId);
+  if (error) return { ok: false, error: error.message };
+  revalidatePath(`/video/clients/${clientId}`);
+  return { ok: true };
+}
+
+// ── Style presets ("trends") ───────────────────────────────────────────────
+
+const PresetInput = z.object({
+  id: z.string().uuid().nullable(),
+  name: z.string().trim().min(1, "Name the style").max(80),
+  description: text(500),
+  pace: z.enum(["slow", "medium", "fast"]),
+  avgShotS: z.number().min(0.3).max(20),
+  exampleUrl: z
+    .string()
+    .trim()
+    .max(500)
+    .refine((v) => v === "" || /^https:\/\//i.test(v), "Example link must start with https://")
+    .default(""),
+  isTrend: z.boolean(),
+});
+
+export async function saveStylePreset(input: z.input<typeof PresetInput>): Promise<Result> {
+  await staff();
+  const parsed = PresetInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the form" };
+  const p = parsed.data;
+  const row = {
+    name: p.name,
+    description: p.description,
+    pace: p.pace,
+    avg_shot_s: p.avgShotS,
+    example_url: p.exampleUrl || null,
+    is_trend: p.isTrend,
+  };
+  const supabase = await createClient();
+  const { error } = p.id
+    ? await supabase.from("video_style_presets").update(row).eq("id", p.id)
+    : await supabase.from("video_style_presets").insert({ ...row, sort_order: 100 });
+  if (error) return { ok: false, error: error.message };
+  revalidatePath("/video/styles");
+  return { ok: true };
+}
+
+export async function setStylePresetActive(id: string, active: boolean): Promise<Result> {
+  await staff();
+  const supabase = await createClient();
+  const { error } = await supabase.from("video_style_presets").update({ active }).eq("id", id);
+  if (error) return { ok: false, error: error.message };
+  revalidatePath("/video/styles");
+  return { ok: true };
+}
