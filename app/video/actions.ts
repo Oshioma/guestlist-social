@@ -557,6 +557,7 @@ async function reelChanged(reelId: string, projectId: string) {
       .eq("id", reelId);
   }
   revalidatePath(`/video/projects/${projectId}`);
+  revalidatePath(`/video/projects/${projectId}/reels/${reelId}`);
 }
 
 const ReelTextInput = z.object({
@@ -644,5 +645,278 @@ export async function removeShot(decisionId: string): Promise<Result> {
   if (error) return { ok: false, error: error.message };
   await logFeedback({ project_id: projectId, reel_id: d.reel_id, segment_id: d.segment_id, action: "removed" });
   await reelChanged(d.reel_id, projectId);
+  return { ok: true };
+}
+
+// ── Reel editor ────────────────────────────────────────────────────────────
+// Every manual edit is a plain row change; the reel is then "changed since
+// made" until someone presses Make again. Each edit is logged as feedback for
+// the client's learned preferences.
+
+type DecisionCtx = {
+  id: string;
+  reel_id: string;
+  position: number;
+  locked: boolean;
+  segment_id: string | null;
+  asset_id: string;
+  src_start_s: number;
+  src_end_s: number;
+  project_id: string;
+};
+
+async function loadDecision(decisionId: string): Promise<DecisionCtx | null> {
+  const supabase = await createClient();
+  const { data } = await supabase
+    .from("video_edit_decisions")
+    .select("id, reel_id, position, locked, segment_id, asset_id, src_start_s, src_end_s, video_reels!inner(project_id)")
+    .eq("id", decisionId)
+    .maybeSingle();
+  if (!data) return null;
+  return {
+    ...(data as unknown as Omit<DecisionCtx, "project_id">),
+    src_start_s: Number(data.src_start_s),
+    src_end_s: Number(data.src_end_s),
+    project_id: (data.video_reels as unknown as { project_id: string }).project_id,
+  };
+}
+
+const Uuid = z.string().uuid();
+
+export async function moveShot(decisionId: string, toIndex: number): Promise<Result> {
+  await staff();
+  const d = await loadDecision(decisionId);
+  if (!d) return { ok: false, error: "Shot not found" };
+  const supabase = await createClient();
+  const { data: rows } = await supabase
+    .from("video_edit_decisions")
+    .select("id")
+    .eq("reel_id", d.reel_id)
+    .order("position");
+  const ids = (rows ?? []).map((r) => r.id as string);
+  const from = ids.indexOf(decisionId);
+  const to = Math.max(0, Math.min(ids.length - 1, Math.trunc(toIndex)));
+  if (from === -1 || from === to) return { ok: true };
+  ids.splice(to, 0, ids.splice(from, 1)[0]);
+  for (let i = 0; i < ids.length; i++) {
+    await supabase.from("video_edit_decisions").update({ position: i }).eq("id", ids[i]);
+  }
+  await logFeedback({ project_id: d.project_id, reel_id: d.reel_id, segment_id: d.segment_id, action: "reordered", detail: { from, to } });
+  await reelChanged(d.reel_id, d.project_id);
+  return { ok: true };
+}
+
+const TrimInput = z.object({
+  decisionId: Uuid,
+  startS: z.number().min(0),
+  endS: z.number().positive(),
+});
+
+// Trim within the source file: shots may grow beyond the AI's moment.
+export async function trimShot(input: z.input<typeof TrimInput>): Promise<Result> {
+  await staff();
+  const parsed = TrimInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Check the start and end times" };
+  const { decisionId, startS, endS } = parsed.data;
+  const d = await loadDecision(decisionId);
+  if (!d) return { ok: false, error: "Shot not found" };
+  if (d.locked) return { ok: false, error: "Unlock this shot to change it" };
+  const supabase = await createClient();
+  const { data: asset } = await supabase.from("video_assets").select("duration_s").eq("id", d.asset_id).maybeSingle();
+  const max = Number(asset?.duration_s ?? endS);
+  const a = Math.max(0, Math.min(startS, max));
+  const b = Math.max(0, Math.min(endS, max));
+  if (b - a < 0.5) return { ok: false, error: "A shot must be at least half a second" };
+  if (b - a > 60) return { ok: false, error: "A shot can be at most 60 seconds" };
+  const { error } = await supabase
+    .from("video_edit_decisions")
+    .update({ src_start_s: Math.round(a * 1000) / 1000, src_end_s: Math.round(b * 1000) / 1000 })
+    .eq("id", decisionId);
+  if (error) return { ok: false, error: error.message };
+  await logFeedback({
+    project_id: d.project_id,
+    reel_id: d.reel_id,
+    segment_id: d.segment_id,
+    action: "trimmed",
+    detail: { before: [d.src_start_s, d.src_end_s], after: [a, b] },
+  });
+  await reelChanged(d.reel_id, d.project_id);
+  return { ok: true };
+}
+
+// A moment from this project's footage, with its suggested fixes.
+async function loadProjectSegment(segmentId: string, projectId: string) {
+  const supabase = await createClient();
+  const { data } = await supabase
+    .from("video_segments")
+    .select("id, asset_id, start_s, end_s, fixable, video_assets!inner(project_id)")
+    .eq("id", segmentId)
+    .maybeSingle();
+  if (!data) return null;
+  if ((data.video_assets as unknown as { project_id: string }).project_id !== projectId) return null;
+  return {
+    id: data.id as string,
+    asset_id: data.asset_id as string,
+    start_s: Number(data.start_s),
+    end_s: Number(data.end_s),
+    fixable: (data.fixable ?? []) as string[],
+  };
+}
+
+function fixesFor(fixable: string[]) {
+  return Object.fromEntries(fixable.filter((f) => ["stabilise", "brighten", "sharpen"].includes(f)).map((f) => [f, true]));
+}
+
+export async function replaceShot(decisionId: string, segmentId: string): Promise<Result> {
+  await staff();
+  if (!Uuid.safeParse(segmentId).success) return { ok: false, error: "Pick a moment" };
+  const d = await loadDecision(decisionId);
+  if (!d) return { ok: false, error: "Shot not found" };
+  if (d.locked) return { ok: false, error: "Unlock this shot to replace it" };
+  const seg = await loadProjectSegment(segmentId, d.project_id);
+  if (!seg) return { ok: false, error: "That moment isn't in this project's footage" };
+  // Same length as before where the new moment allows it, centred.
+  const want = d.src_end_s - d.src_start_s;
+  const len = Math.max(0.5, Math.min(want, seg.end_s - seg.start_s));
+  const start = seg.start_s + (seg.end_s - seg.start_s - len) / 2;
+  const supabase = await createClient();
+  const { error } = await supabase
+    .from("video_edit_decisions")
+    .update({
+      segment_id: seg.id,
+      asset_id: seg.asset_id,
+      src_start_s: Math.round(start * 1000) / 1000,
+      src_end_s: Math.round((start + len) * 1000) / 1000,
+      crop: {},
+      enhance: fixesFor(seg.fixable),
+    })
+    .eq("id", decisionId);
+  if (error) return { ok: false, error: error.message };
+  await logFeedback({
+    project_id: d.project_id,
+    reel_id: d.reel_id,
+    segment_id: d.segment_id,
+    action: "replaced",
+    detail: { with_segment: seg.id },
+  });
+  await reelChanged(d.reel_id, d.project_id);
+  return { ok: true };
+}
+
+export async function addShot(reelId: string, segmentId: string): Promise<Result> {
+  await staff();
+  if (!Uuid.safeParse(reelId).success || !Uuid.safeParse(segmentId).success) return { ok: false, error: "Pick a moment" };
+  const supabase = await createClient();
+  const { data: reel } = await supabase.from("video_reels").select("id, project_id").eq("id", reelId).maybeSingle();
+  if (!reel) return { ok: false, error: "Reel not found" };
+  const seg = await loadProjectSegment(segmentId, reel.project_id);
+  if (!seg) return { ok: false, error: "That moment isn't in this project's footage" };
+  const { data: last } = await supabase
+    .from("video_edit_decisions")
+    .select("position")
+    .eq("reel_id", reelId)
+    .order("position", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  const { data: project } = await supabase.from("video_projects").select("client_id").eq("id", reel.project_id).maybeSingle();
+  const { data: clientSettings } = project
+    ? await supabase.from("video_client_settings").select("keep_natural_audio").eq("client_id", project.client_id).maybeSingle()
+    : { data: null };
+  const keepAudio = clientSettings?.keep_natural_audio ?? true;
+  const len = Math.min(3, seg.end_s - seg.start_s);
+  const start = seg.start_s + (seg.end_s - seg.start_s - len) / 2;
+  const { error } = await supabase.from("video_edit_decisions").insert({
+    reel_id: reelId,
+    position: (last?.position ?? -1) + 1,
+    segment_id: seg.id,
+    asset_id: seg.asset_id,
+    src_start_s: Math.round(start * 1000) / 1000,
+    src_end_s: Math.round((start + len) * 1000) / 1000,
+    enhance: fixesFor(seg.fixable),
+    audio: { keep: keepAudio, gain: 1 },
+    transition: { type: "cut" },
+    text_overlay: { role: "build" },
+  });
+  if (error) return { ok: false, error: error.message };
+  await logFeedback({ project_id: reel.project_id, reel_id: reelId, segment_id: seg.id, action: "added" });
+  await reelChanged(reelId, reel.project_id);
+  return { ok: true };
+}
+
+const ShotSettingsInput = z.object({
+  decisionId: Uuid,
+  locked: z.boolean().optional(),
+  audio: z.object({ keep: z.boolean(), gain: z.number().min(0).max(2) }).optional(),
+  enhance: z
+    .object({ stabilise: z.boolean(), brighten: z.boolean(), sharpen: z.boolean() })
+    .optional(),
+  framing: z
+    .object({ cx: z.number().min(0).max(1), cy: z.number().min(0).max(1), zoom: z.number().min(1).max(2) })
+    .optional(),
+  autoFraming: z.boolean().optional(), // back to automatic subject framing
+});
+
+// Lock (approve), sound, fixes and framing for one shot.
+export async function updateShot(input: z.input<typeof ShotSettingsInput>): Promise<Result> {
+  await staff();
+  const parsed = ShotSettingsInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "That setting didn't look right" };
+  const { decisionId, locked, audio, enhance, autoFraming } = parsed.data;
+  const framing = parsed.data.framing;
+  const d = await loadDecision(decisionId);
+  if (!d) return { ok: false, error: "Shot not found" };
+  if (d.locked && locked !== false && (audio || enhance || framing || autoFraming)) {
+    return { ok: false, error: "Unlock this shot to change it" };
+  }
+  const values: Record<string, unknown> = {};
+  if (locked !== undefined) values.locked = locked;
+  if (audio) values.audio = audio;
+  if (enhance) values.enhance = Object.fromEntries(Object.entries(enhance).filter(([, v]) => v));
+  if (framing) {
+    values.crop = { cx0: framing.cx, cy0: framing.cy, cx1: framing.cx, cy1: framing.cy, zoom: framing.zoom, auto: false };
+  } else if (autoFraming) {
+    values.crop = {}; // the worker re-tracks the subject on the next make
+  }
+  if (Object.keys(values).length === 0) return { ok: true };
+  const supabase = await createClient();
+  const { error } = await supabase.from("video_edit_decisions").update(values).eq("id", decisionId);
+  if (error) return { ok: false, error: error.message };
+  await logFeedback({
+    project_id: d.project_id,
+    reel_id: d.reel_id,
+    segment_id: d.segment_id,
+    action:
+      locked !== undefined ? (locked ? "locked" : "unlocked") : framing || autoFraming ? "reframed" : audio ? "audio" : "fixes",
+    detail: values,
+  });
+  // Locking alone doesn't change the video.
+  if (audio || enhance || framing || autoFraming) await reelChanged(d.reel_id, d.project_id);
+  else revalidatePath(`/video/projects/${d.project_id}/reels/${d.reel_id}`);
+  return { ok: true };
+}
+
+const AiEditInput = z.object({
+  reelId: Uuid,
+  instruction: z.string().trim().min(3, "Tell the AI what to change").max(1000),
+});
+
+// "Make it faster", "replace the opening shot"… Runs on the worker; locked
+// shots are kept exactly; the reel is re-made automatically.
+export async function aiEditReel(input: z.input<typeof AiEditInput>): Promise<Result> {
+  await staff();
+  const parsed = AiEditInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the request" };
+  const { reelId, instruction } = parsed.data;
+  const supabase = await createClient();
+  const { data: reel } = await supabase.from("video_reels").select("id, project_id, status").eq("id", reelId).maybeSingle();
+  if (!reel) return { ok: false, error: "Reel not found" };
+  if (reel.status === "queued" || reel.status === "rendering") {
+    return { ok: false, error: "Wait for this reel to finish being made first" };
+  }
+  const admin = createAdminClient();
+  const { error } = await admin.rpc("video_enqueue_edit", { p_reel: reelId, p_instruction: instruction });
+  if (error) return { ok: false, error: error.message };
+  await pokeVideoWorker();
+  revalidatePath(`/video/projects/${reel.project_id}/reels/${reelId}`);
   return { ok: true };
 }

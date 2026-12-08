@@ -1,0 +1,732 @@
+"use client";
+
+import Link from "next/link";
+import { useState, useTransition } from "react";
+import { FIX_LABEL, ROLE_LABEL, formatDuration, type ReelView, type SegmentView, type ShotView } from "@/lib/video/types";
+import {
+  addShot,
+  aiEditReel,
+  moveShot,
+  remakeReel,
+  removeShot,
+  replaceShot,
+  trimShot,
+  updateShot,
+} from "../../../../actions";
+import { Pill, inputCls, primaryBtn, secondaryBtn } from "../../../../_components/ui";
+import { useDraft } from "../../../../_components/useDraft";
+
+type Job = { kind: string; status: string; progress: number; message: string | null } | null;
+
+type Alt = SegmentView & { usedIn: string | null };
+
+type Props = {
+  projectId: string;
+  projectName: string;
+  reel: ReelView;
+  reelIndex: number;
+  alternatives: Alt[];
+  renderJob: Job;
+  editJob: Job;
+  editError: string | null;
+};
+
+const EXAMPLES = [
+  "Make it faster paced",
+  "Replace the opening shot with something more striking",
+  "Use more close-ups",
+  "Make it shorter",
+  "Make it feel more natural",
+];
+
+const ASPECT: Record<string, number> = { "9:16": 9 / 16, "1:1": 1, "16:9": 16 / 9 };
+
+export default function ReelEditor(props: Props) {
+  const { projectId, reel, alternatives, renderJob, editJob } = props;
+  const [pending, start] = useTransition();
+  const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState<Record<string, string>>({}); // shot id → open panel
+  const [preview, setPreview] = useState<{ url: string; start: number; end: number; label: string } | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [dragId, setDragId] = useState<string | null>(null);
+
+  const working = reel.status === "queued" || reel.status === "rendering" || Boolean(editJob);
+  const outdated = Boolean(reel.play_url) && reel.status === "planned";
+  const busy = pending || working;
+  const dur = reel.shots.reduce((t, s) => t + (s.src_end_s - s.src_start_s), 0);
+
+  function run(fn: () => Promise<{ ok: boolean; error?: string }>, after?: () => void) {
+    start(async () => {
+      setError(null);
+      const r = await fn();
+      if (!r.ok) setError(r.error ?? "Something went wrong");
+      else after?.();
+    });
+  }
+
+  const ai = useDraft<string>(`video-ai-edit:${reel.id}`, "");
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <Link href={`/video/projects/${projectId}`} className="text-xs font-medium uppercase tracking-wide text-zinc-500 hover:text-zinc-900">
+            ← {props.projectName}
+          </Link>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight">
+            Reel {props.reelIndex + 1}: {reel.title}
+          </h1>
+          <p className="mt-1 text-sm text-zinc-500">
+            {Math.round(dur)}s{reel.target_duration_s ? ` of ${reel.target_duration_s}s` : ""} · {reel.shots.length} shots ·{" "}
+            {reel.aspect_ratio}
+            {reel.theme ? ` · ${reel.theme}` : ""}
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          {reel.status === "ready" && <Pill tone="green">Ready</Pill>}
+          {outdated && <Pill tone="amber">Changed since made</Pill>}
+          {reel.status === "failed" && <Pill tone="red">Couldn&apos;t make</Pill>}
+          {working && <Pill tone="blue">{editJob ? "AI is editing" : "Making"}</Pill>}
+        </div>
+      </div>
+
+      {error && <p className="rounded-xl bg-rose-50 px-4 py-2 text-sm text-rose-700">{error}</p>}
+
+      <div className="grid gap-6 lg:grid-cols-[auto,1fr]">
+        {/* Player + make */}
+        <div className="space-y-3">
+          {reel.play_url ? (
+            <PlayerOnce
+              key={`${reel.id}:${reel.rendered_version}`}
+              src={reel.play_url}
+              poster={reel.poster_url}
+              aspect={reel.aspect_ratio}
+              dim={outdated}
+            />
+          ) : (
+            <div
+              className="flex items-center justify-center rounded-xl bg-zinc-100 text-center text-sm text-zinc-500"
+              style={{ width: reel.aspect_ratio === "16:9" ? 320 : 220, aspectRatio: ASPECT[reel.aspect_ratio] ?? 9 / 16 }}
+            >
+              Not made yet
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {(reel.status !== "ready" || outdated) && !working && (
+              <button className={primaryBtn} disabled={busy} onClick={() => run(() => remakeReel(reel.id))}>
+                {reel.play_url ? "Make again with changes" : "Make this reel"}
+              </button>
+            )}
+            {reel.status === "ready" && !outdated && reel.download_url && (
+              <a href={reel.download_url} className={secondaryBtn}>
+                Download
+              </a>
+            )}
+          </div>
+          {renderJob && (
+            <Progress label={renderJob.message ?? "Making"} pct={renderJob.status === "running" ? renderJob.progress : undefined} />
+          )}
+          {reel.status === "failed" && reel.error && <p className="max-w-60 text-xs text-rose-700">{reel.error}</p>}
+        </div>
+
+        {/* Tell the AI */}
+        <div className="space-y-3 rounded-2xl border border-zinc-200 bg-white p-5">
+          <label htmlFor="ai" className="block text-base font-semibold">
+            Tell the AI what to change
+          </label>
+          <p className="text-xs text-zinc-500">Locked shots are never changed. The reel is made again automatically.</p>
+          <textarea
+            id="ai"
+            className={inputCls}
+            rows={3}
+            maxLength={1000}
+            placeholder="e.g. Make it faster and end on the people enjoying their food"
+            value={ai.value}
+            onChange={(e) => ai.set(e.target.value)}
+            disabled={busy}
+          />
+          <div className="flex flex-wrap gap-1.5">
+            {EXAMPLES.map((x) => (
+              <button
+                key={x}
+                type="button"
+                disabled={busy}
+                onClick={() => ai.set(x)}
+                className="rounded-full border border-zinc-200 px-2.5 py-1 text-xs text-zinc-600 hover:border-zinc-400 disabled:opacity-40"
+              >
+                {x}
+              </button>
+            ))}
+          </div>
+          <button
+            className={primaryBtn}
+            disabled={busy || ai.value.trim().length < 3}
+            onClick={() => run(() => aiEditReel({ reelId: reel.id, instruction: ai.value }), ai.clear)}
+          >
+            {pending ? "Sending…" : "Make the change"}
+          </button>
+          {editJob && <Progress label={editJob.message ?? "The AI is re-cutting the reel"} pct={editJob.progress || undefined} />}
+          {props.editError && !editJob && (
+            <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">That change didn&apos;t work: {props.editError}</p>
+          )}
+          {reel.settings.last_edit_summary && !editJob && (
+            <p className="text-xs text-zinc-600">
+              <span className="font-medium">Last change</span>
+              {reel.settings.last_instruction ? ` (“${reel.settings.last_instruction}”)` : ""}: {reel.settings.last_edit_summary}
+            </p>
+          )}
+        </div>
+      </div>
+
+      {/* Shots */}
+      <div className="space-y-2">
+        <div className="flex items-baseline justify-between">
+          <h2 className="text-base font-semibold">Shots</h2>
+          <span className="text-xs text-zinc-500">Drag to reorder · lock the shots you&apos;re happy with</span>
+        </div>
+        <ol className="space-y-2">
+          {reel.shots.map((s, i) => (
+            <li
+              key={s.id}
+              draggable={!busy}
+              onDragStart={() => setDragId(s.id)}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={() => {
+                if (dragId && dragId !== s.id) run(() => moveShot(dragId, i));
+                setDragId(null);
+              }}
+              className={`rounded-xl border bg-white p-3 ${s.locked ? "border-emerald-300" : "border-zinc-200"} ${dragId === s.id ? "opacity-50" : ""}`}
+            >
+              <ShotRow
+                shot={s}
+                index={i}
+                count={reel.shots.length}
+                busy={busy}
+                openPanel={open[s.id] ?? null}
+                setPanel={(p) => setOpen((o) => ({ ...o, [s.id]: o[s.id] === p ? "" : p }))}
+                onPlay={() =>
+                  s.preview_url &&
+                  setPreview({ url: s.preview_url, start: s.src_start_s, end: s.src_end_s, label: `${s.filename}` })
+                }
+                run={run}
+              />
+              {open[s.id] === "trim" && <TrimPanel shot={s} busy={busy} run={run} onPreview={setPreview} close={() => setOpen((o) => ({ ...o, [s.id]: "" }))} />}
+              {open[s.id] === "replace" && (
+                <Picker
+                  alternatives={alternatives}
+                  busy={busy}
+                  onPick={(segId) => run(() => replaceShot(s.id, segId), () => setOpen((o) => ({ ...o, [s.id]: "" })))}
+                  onPreview={setPreview}
+                  verb="Use this instead"
+                />
+              )}
+              {open[s.id] === "framing" && (
+                <FramingPanel shot={s} aspect={reel.aspect_ratio} busy={busy} run={run} close={() => setOpen((o) => ({ ...o, [s.id]: "" }))} />
+              )}
+              {open[s.id] === "sound" && (
+                <SoundPanel shot={s} busy={busy} run={run} close={() => setOpen((o) => ({ ...o, [s.id]: "" }))} />
+              )}
+            </li>
+          ))}
+        </ol>
+        {adding ? (
+          <div className="rounded-xl border border-zinc-200 bg-white p-3">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-sm font-medium">Add a shot at the end</span>
+              <button className="text-xs text-zinc-500 underline" onClick={() => setAdding(false)}>
+                Close
+              </button>
+            </div>
+            <Picker
+              alternatives={alternatives}
+              busy={busy}
+              onPick={(segId) => run(() => addShot(reel.id, segId), () => setAdding(false))}
+              onPreview={setPreview}
+              verb="Add"
+            />
+          </div>
+        ) : (
+          <button className={secondaryBtn} disabled={busy} onClick={() => setAdding(true)}>
+            + Add a shot
+          </button>
+        )}
+      </div>
+
+      {preview && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          onClick={() => setPreview(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-4xl" onClick={(e) => e.stopPropagation()}>
+            <video
+              key={`${preview.url}${preview.start}${preview.end}`}
+              src={`${preview.url}#t=${preview.start.toFixed(2)},${preview.end.toFixed(2)}`}
+              controls
+              autoPlay
+              playsInline
+              className="max-h-[80vh] w-full rounded-xl bg-black"
+            />
+            <div className="mt-2 flex items-center justify-between gap-4 text-sm text-white">
+              <span className="truncate">
+                {preview.label} · {formatDuration(preview.start)}–{formatDuration(preview.end)} (
+                {(preview.end - preview.start).toFixed(1)}s)
+              </span>
+              <button className="underline" onClick={() => setPreview(null)}>
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+type Run = (fn: () => Promise<{ ok: boolean; error?: string }>, after?: () => void) => void;
+
+function ShotRow({
+  shot: s,
+  index,
+  count,
+  busy,
+  openPanel,
+  setPanel,
+  onPlay,
+  run,
+}: {
+  shot: ShotView;
+  index: number;
+  count: number;
+  busy: boolean;
+  openPanel: string | null;
+  setPanel: (p: string) => void;
+  onPlay: () => void;
+  run: Run;
+}) {
+  const fixes = Object.keys(s.enhance).filter((k) => s.enhance[k]);
+  const muted = s.audio.keep === false || !s.has_audio;
+  const tab = (key: string, label: string) => (
+    <button
+      type="button"
+      disabled={busy || s.locked}
+      onClick={() => setPanel(key)}
+      className={`rounded-lg px-2 py-1 text-xs disabled:opacity-40 ${openPanel === key ? "bg-zinc-900 text-white" : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200"}`}
+    >
+      {label}
+    </button>
+  );
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      <span className="w-5 cursor-grab text-center text-sm text-zinc-400" title="Drag to reorder">
+        {index + 1}
+      </span>
+      <button type="button" className="relative h-14 w-24 shrink-0 overflow-hidden rounded-lg bg-zinc-100" onClick={onPlay} disabled={!s.preview_url}>
+        {s.thumbnail_url && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={s.thumbnail_url} alt="" className="h-full w-full object-cover" />
+        )}
+        <span className="absolute bottom-0.5 right-0.5 rounded bg-black/70 px-1 text-[10px] text-white">
+          {(s.src_end_s - s.src_start_s).toFixed(1)}s
+        </span>
+      </button>
+      <div className="min-w-0 flex-1">
+        <p className="line-clamp-1 text-sm text-zinc-800" title={s.description ?? undefined}>
+          {s.role && ROLE_LABEL[s.role] ? <span className="font-medium">{ROLE_LABEL[s.role]} · </span> : null}
+          {s.description ?? "Shot"}
+        </p>
+        <p className="text-xs text-zinc-500">
+          {s.filename} · {formatDuration(s.src_start_s)}–{formatDuration(s.src_end_s)}
+          {muted ? " · muted" : s.audio.gain != null && s.audio.gain !== 1 ? ` · sound ${Math.round(s.audio.gain * 100)}%` : ""}
+          {fixes.length ? ` · ${fixes.map((f) => FIX_LABEL[f]?.replace("can ", "") ?? f).join(", ")}` : ""}
+          {s.crop.auto === false ? " · framing set" : ""}
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {tab("trim", "Trim")}
+        {tab("replace", "Replace")}
+        {tab("framing", "Framing")}
+        {tab("sound", "Sound & fixes")}
+        <button
+          className="rounded-lg px-2 py-1 text-xs text-zinc-500 hover:bg-zinc-100 disabled:opacity-30"
+          disabled={busy || index === 0}
+          aria-label="Move up"
+          onClick={() => run(() => moveShot(s.id, index - 1))}
+        >
+          ↑
+        </button>
+        <button
+          className="rounded-lg px-2 py-1 text-xs text-zinc-500 hover:bg-zinc-100 disabled:opacity-30"
+          disabled={busy || index === count - 1}
+          aria-label="Move down"
+          onClick={() => run(() => moveShot(s.id, index + 1))}
+        >
+          ↓
+        </button>
+        <button
+          className={`rounded-lg px-2 py-1 text-xs disabled:opacity-40 ${s.locked ? "bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200" : "text-zinc-600 hover:bg-zinc-100"}`}
+          disabled={busy}
+          onClick={() => run(() => updateShot({ decisionId: s.id, locked: !s.locked }))}
+          title={s.locked ? "Approved: the AI won't change this shot" : "Lock this shot so the AI won't change it"}
+        >
+          {s.locked ? "🔒 Locked" : "Lock"}
+        </button>
+        <button
+          className="rounded-lg px-2 py-1 text-xs text-zinc-400 hover:text-rose-600 disabled:opacity-30"
+          disabled={busy || s.locked || count <= 1}
+          onClick={() => run(() => removeShot(s.id))}
+        >
+          Remove
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function TrimPanel({
+  shot: s,
+  busy,
+  run,
+  onPreview,
+  close,
+}: {
+  shot: ShotView;
+  busy: boolean;
+  run: Run;
+  onPreview: (p: { url: string; start: number; end: number; label: string }) => void;
+  close: () => void;
+}) {
+  const max = s.asset_duration_s ?? s.src_end_s + 10;
+  const draft = useDraft(`video-trim:${s.id}`, { start: s.src_start_s, end: s.src_end_s });
+  const { start, end } = draft.value;
+  const lo = Math.max(0, Math.min(start, s.src_start_s) - 10);
+  const hi = Math.min(max, Math.max(end, s.src_end_s) + 10);
+  const set = (k: "start" | "end", v: number) => draft.set({ ...draft.value, [k]: Math.round(v * 10) / 10 });
+  return (
+    <div className="mt-3 space-y-3 border-t border-zinc-100 pt-3">
+      {draft.restored && <p className="text-xs text-amber-700">Restored your unsaved trim.</p>}
+      {(["start", "end"] as const).map((k) => (
+        <label key={k} className="flex items-center gap-3 text-sm">
+          <span className="w-10 text-zinc-500">{k === "start" ? "From" : "To"}</span>
+          <input
+            type="range"
+            min={lo}
+            max={hi}
+            step={0.1}
+            value={draft.value[k]}
+            onChange={(e) => set(k, Number(e.target.value))}
+            className="flex-1"
+          />
+          <input
+            type="number"
+            min={0}
+            max={max}
+            step={0.1}
+            value={draft.value[k]}
+            onChange={(e) => set(k, Number(e.target.value))}
+            className={`${inputCls} w-24`}
+          />
+        </label>
+      ))}
+      <p className="text-xs text-zinc-500">
+        {(end - start).toFixed(1)}s from {s.filename} (the file is {formatDuration(max)} long)
+      </p>
+      <div className="flex gap-2">
+        <button
+          className={secondaryBtn}
+          disabled={!s.preview_url || end <= start}
+          onClick={() => s.preview_url && onPreview({ url: s.preview_url, start, end, label: s.filename })}
+        >
+          Preview
+        </button>
+        <button
+          className={primaryBtn}
+          disabled={busy || !draft.dirty || end - start < 0.5}
+          onClick={() => run(() => trimShot({ decisionId: s.id, startS: start, endS: end }), () => {
+            draft.clear();
+            close();
+          })}
+        >
+          Save trim
+        </button>
+        <button className="text-sm text-zinc-500 underline" onClick={() => { draft.clear(); close(); }}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Picker({
+  alternatives,
+  busy,
+  onPick,
+  onPreview,
+  verb,
+}: {
+  alternatives: Alt[];
+  busy: boolean;
+  onPick: (segmentId: string) => void;
+  onPreview: (p: { url: string; start: number; end: number; label: string }) => void;
+  verb: string;
+}) {
+  const [all, setAll] = useState(false);
+  const list = alternatives.filter((a) => all || !a.usedIn).slice(0, all ? 120 : 24);
+  if (alternatives.length === 0) return <p className="mt-3 text-sm text-zinc-500">No other usable moments in this footage.</p>;
+  return (
+    <div className="mt-3 space-y-2 border-t border-zinc-100 pt-3">
+      <label className="flex items-center gap-2 text-xs text-zinc-600">
+        <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />
+        Include moments already used in other reels
+      </label>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+        {list.map((a) => (
+          <div key={a.id} className="overflow-hidden rounded-lg border border-zinc-200">
+            <button
+              type="button"
+              className="relative block aspect-video w-full bg-zinc-100"
+              onClick={() => a.preview_url && onPreview({ url: a.preview_url, start: a.start_s, end: a.end_s, label: a.filename })}
+            >
+              {a.thumbnail_url && (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={a.thumbnail_url} alt="" loading="lazy" className="h-full w-full object-cover" />
+              )}
+              <span className="absolute bottom-1 right-1 rounded bg-black/70 px-1 text-[10px] text-white">
+                {(a.end_s - a.start_s).toFixed(1)}s
+              </span>
+            </button>
+            <div className="space-y-1 p-2">
+              <p className="line-clamp-2 text-xs text-zinc-700">{a.description ?? "Moment"}</p>
+              <div className="flex flex-wrap gap-1">
+                {a.match && <Pill tone={a.match.relevance >= 0.5 ? "green" : "grey"}>Fit {Math.round(a.match.relevance * 100)}%</Pill>}
+                {a.usedIn && <Pill tone="amber">In {a.usedIn}</Pill>}
+              </div>
+              <button className="text-xs font-medium text-zinc-900 underline disabled:opacity-40" disabled={busy} onClick={() => onPick(a.id)}>
+                {verb}
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// Where the reel's frame sits on the source picture, for the chosen aspect.
+function cropBox(srcW: number, srcH: number, aspect: string, cx: number, cy: number, zoom: number) {
+  const target = ASPECT[aspect] ?? 9 / 16;
+  const srcAr = srcW / srcH;
+  let w: number;
+  let h: number;
+  if (srcAr > target) {
+    h = 1 / zoom;
+    w = (srcH / zoom) * target / srcW;
+  } else {
+    w = 1 / zoom;
+    h = (srcW / zoom) / target / srcH;
+  }
+  w = Math.min(1, w);
+  h = Math.min(1, h);
+  return {
+    x: Math.max(0, Math.min(1 - w, cx - w / 2)),
+    y: Math.max(0, Math.min(1 - h, cy - h / 2)),
+    w,
+    h,
+  };
+}
+
+function FramingPanel({
+  shot: s,
+  aspect,
+  busy,
+  run,
+  close,
+}: {
+  shot: ShotView;
+  aspect: string;
+  busy: boolean;
+  run: Run;
+  close: () => void;
+}) {
+  const saved = { cx: s.crop.cx0 ?? 0.5, cy: s.crop.cy0 ?? 0.5, zoom: s.crop.zoom ?? 1 };
+  const draft = useDraft(`video-framing:${s.id}`, saved);
+  const { cx, cy, zoom } = draft.value;
+  const srcW = s.src_w ?? 1920;
+  const srcH = s.src_h ?? 1080;
+  const box = cropBox(srcW, srcH, aspect, cx, cy, zoom);
+  const auto = s.crop.auto !== false;
+  return (
+    <div className="mt-3 flex flex-wrap gap-4 border-t border-zinc-100 pt-3">
+      <div className="relative w-72 overflow-hidden rounded-lg bg-black" style={{ aspectRatio: srcW / srcH }}>
+        {s.thumbnail_url && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={s.thumbnail_url} alt="" className="h-full w-full object-cover opacity-60" />
+        )}
+        <div
+          className="absolute border-2 border-white shadow-[0_0_0_9999px_rgba(0,0,0,0.45)]"
+          style={{ left: `${box.x * 100}%`, top: `${box.y * 100}%`, width: `${box.w * 100}%`, height: `${box.h * 100}%` }}
+        />
+      </div>
+      <div className="min-w-56 flex-1 space-y-2 text-sm">
+        {draft.restored && <p className="text-xs text-amber-700">Restored your unsaved framing.</p>}
+        <p className="text-xs text-zinc-500">
+          {auto ? "Framed automatically around the subject." : "Framing set by hand."} The box is what the {aspect} reel shows.
+        </p>
+        {[
+          ["Left ↔ right", "cx", 0, 1, 0.01],
+          ["Up ↕ down", "cy", 0, 1, 0.01],
+          ["Zoom", "zoom", 1, 2, 0.05],
+        ].map(([label, k, min, max, step]) => (
+          <label key={k as string} className="flex items-center gap-3">
+            <span className="w-24 text-zinc-500">{label}</span>
+            <input
+              type="range"
+              min={min as number}
+              max={max as number}
+              step={step as number}
+              value={draft.value[k as "cx" | "cy" | "zoom"]}
+              onChange={(e) => draft.set({ ...draft.value, [k as string]: Number(e.target.value) })}
+              className="flex-1"
+            />
+          </label>
+        ))}
+        <div className="flex flex-wrap gap-2 pt-1">
+          <button
+            className={primaryBtn}
+            disabled={busy || !draft.dirty}
+            onClick={() => run(() => updateShot({ decisionId: s.id, framing: { cx, cy, zoom } }), () => {
+              draft.clear();
+              close();
+            })}
+          >
+            Save framing
+          </button>
+          {!auto && (
+            <button
+              className={secondaryBtn}
+              disabled={busy}
+              onClick={() => run(() => updateShot({ decisionId: s.id, autoFraming: true }), () => {
+                draft.clear();
+                close();
+              })}
+            >
+              Back to automatic
+            </button>
+          )}
+          <button className="text-sm text-zinc-500 underline" onClick={() => { draft.clear(); close(); }}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SoundPanel({ shot: s, busy, run, close }: { shot: ShotView; busy: boolean; run: Run; close: () => void }) {
+  const saved = {
+    keep: s.audio.keep !== false,
+    gain: s.audio.gain ?? 1,
+    stabilise: Boolean(s.enhance.stabilise),
+    brighten: Boolean(s.enhance.brighten),
+    sharpen: Boolean(s.enhance.sharpen),
+  };
+  const draft = useDraft(`video-sound:${s.id}`, saved);
+  const v = draft.value;
+  return (
+    <div className="mt-3 space-y-3 border-t border-zinc-100 pt-3 text-sm">
+      {draft.restored && <p className="text-xs text-amber-700">Restored your unsaved changes.</p>}
+      {s.has_audio ? (
+        <div className="flex flex-wrap items-center gap-4">
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={v.keep} onChange={(e) => draft.set({ ...v, keep: e.target.checked })} />
+            Keep this shot&apos;s sound
+          </label>
+          <label className="flex flex-1 items-center gap-3">
+            <span className="text-zinc-500">Volume</span>
+            <input
+              type="range"
+              min={0}
+              max={2}
+              step={0.05}
+              value={v.gain}
+              disabled={!v.keep}
+              onChange={(e) => draft.set({ ...v, gain: Number(e.target.value) })}
+              className="flex-1"
+            />
+            <span className="w-12 text-right text-zinc-600">{Math.round(v.gain * 100)}%</span>
+          </label>
+        </div>
+      ) : (
+        <p className="text-xs text-zinc-500">This file has no sound.</p>
+      )}
+      <div className="flex flex-wrap gap-4">
+        {(["stabilise", "brighten", "sharpen"] as const).map((f) => (
+          <label key={f} className="flex items-center gap-2 capitalize">
+            <input type="checkbox" checked={v[f]} onChange={(e) => draft.set({ ...v, [f]: e.target.checked })} />
+            {f === "stabilise" ? "Steady shaky footage" : f === "brighten" ? "Brighten" : "Sharpen"}
+          </label>
+        ))}
+      </div>
+      <div className="flex gap-2">
+        <button
+          className={primaryBtn}
+          disabled={busy || !draft.dirty}
+          onClick={() =>
+            run(
+              () =>
+                updateShot({
+                  decisionId: s.id,
+                  audio: { keep: v.keep, gain: v.gain },
+                  enhance: { stabilise: v.stabilise, brighten: v.brighten, sharpen: v.sharpen },
+                }),
+              () => {
+                draft.clear();
+                close();
+              }
+            )
+          }
+        >
+          Save
+        </button>
+        <button className="text-sm text-zinc-500 underline" onClick={() => { draft.clear(); close(); }}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Progress({ label, pct }: { label: string; pct?: number }) {
+  return (
+    <div className="max-w-80 space-y-1">
+      <div className="flex justify-between text-xs text-zinc-600">
+        <span>{label}…</span>
+        {pct ? <span>{pct}%</span> : null}
+      </div>
+      <div className="h-1.5 overflow-hidden rounded-full bg-zinc-100">
+        <div
+          className={`h-full rounded-full bg-zinc-900 transition-all ${pct ? "" : "w-1/3 animate-pulse"}`}
+          style={pct ? { width: `${Math.max(3, pct)}%` } : undefined}
+        />
+      </div>
+    </div>
+  );
+}
+
+// Keeps the first signed URL for a made version so auto-refresh doesn't
+// restart playback.
+function PlayerOnce({ src, poster, aspect, dim }: { src: string; poster: string | null; aspect: string; dim: boolean }) {
+  const [stable] = useState({ src, poster });
+  return (
+    <video
+      src={stable.src}
+      poster={stable.poster ?? undefined}
+      controls
+      playsInline
+      preload="metadata"
+      className={`rounded-xl bg-black object-contain ${dim ? "opacity-60" : ""}`}
+      style={{ width: aspect === "16:9" ? 320 : 220, aspectRatio: ASPECT[aspect] ?? 9 / 16 }}
+    />
+  );
+}

@@ -205,15 +205,15 @@ export async function listFailedJobs(projectId: string): Promise<JobRow[]> {
   const supabase = await createClient();
   const { data } = await supabase
     .from("video_jobs")
-    .select("id, kind, asset_id, status, progress, message, error, attempts, max_attempts, created_at")
+    .select("id, kind, asset_id, reel_id, status, progress, message, error, attempts, max_attempts, created_at")
     .eq("project_id", projectId)
-    .in("kind", ["analyse", "match"])
+    .in("kind", ["analyse", "match", "edit", "render"])
     .order("created_at", { ascending: false })
     .limit(100);
   const seen = new Set<string>();
   const failed: JobRow[] = [];
   for (const j of (data ?? []) as (JobRow & { created_at: string })[]) {
-    const key = `${j.kind}:${j.asset_id ?? ""}`;
+    const key = `${j.kind}:${j.asset_id ?? ""}:${j.reel_id ?? ""}`;
     if (seen.has(key)) continue;
     seen.add(key);
     if (j.status === "failed") failed.push(j);
@@ -420,7 +420,7 @@ export async function listProjectReels(
   }
   const { data: decisions } = await supabase
     .from("video_edit_decisions")
-    .select("id, reel_id, position, segment_id, asset_id, src_start_s, src_end_s, enhance, text_overlay")
+    .select("id, reel_id, position, segment_id, asset_id, src_start_s, src_end_s, enhance, text_overlay, locked, crop, audio")
     .in(
       "reel_id",
       reels.map((r) => r.id)
@@ -447,6 +447,13 @@ export async function listProjectReels(
       shot_type: seg?.shot_type ?? null,
       thumbnail_url: seg?.thumbnail_url ?? asset?.thumbnail_url ?? null,
       preview_url: asset?.preview_url ?? null,
+      locked: Boolean(d.locked),
+      crop: (d.crop ?? {}) as ShotView["crop"],
+      audio: (d.audio ?? {}) as ShotView["audio"],
+      asset_duration_s: asset?.duration_s != null ? Number(asset.duration_s) : null,
+      src_w: asset?.width ?? null,
+      src_h: asset?.height ?? null,
+      has_audio: Boolean(asset?.has_audio),
     });
     shotsBy.set(d.reel_id, list);
   }
