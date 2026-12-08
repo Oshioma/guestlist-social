@@ -1,0 +1,88 @@
+// Activation status of each provider integration: which app registrations and
+// env vars are present. Server-only, because it reads env. It returns env var
+// NAMES, never values.
+//
+// Until an adapter's stage ships, it reports `not_implemented`, so the UI
+// never shows a fake "Connect" button that pretends to work.
+
+import "server-only";
+import type { MagicProviderId } from "../config/providers";
+import type { ProviderActivation } from "./types";
+
+type Requirement = {
+  env: string[];
+  steps: string[];
+  implemented: boolean;
+};
+
+// Kept in sync with docs/magic/PROVIDER_CAPABILITIES.md §Activation.
+const REQUIREMENTS: Record<MagicProviderId, Requirement> = {
+  github: {
+    env: [
+      "MAGIC_GITHUB_APP_ID",
+      "MAGIC_GITHUB_APP_SLUG",
+      "MAGIC_GITHUB_CLIENT_ID",
+      "MAGIC_GITHUB_CLIENT_SECRET",
+      "MAGIC_GITHUB_PRIVATE_KEY",
+      "MAGIC_GITHUB_WEBHOOK_SECRET",
+    ],
+    steps: [
+      "Create a GitHub App (Settings → Developer settings → GitHub Apps) named “Magic Setup”.",
+      "Callback URL: https://guestlistsocial.com/api/magic/oauth/github/callback; enable “Request user authorization (OAuth) during installation” and “Expire user authorization tokens”.",
+      "Permissions: Repository → Administration (write) or the newer Repository creation (write), Contents (write), Metadata (read), Workflows (write), Actions (read). Account → none.",
+      "Webhook URL: https://guestlistsocial.com/api/magic/webhooks/github with a random secret.",
+      "Copy the App ID, slug, client ID/secret, a generated private key and the webhook secret into Vercel env.",
+    ],
+    implemented: false,
+  },
+  vercel: {
+    env: ["MAGIC_VERCEL_INTEGRATION_SLUG", "MAGIC_VERCEL_CLIENT_ID", "MAGIC_VERCEL_CLIENT_SECRET"],
+    steps: [
+      "Create a Vercel Integration (Integrations Console) of type “connectable account”.",
+      "Redirect URL: https://guestlistsocial.com/api/magic/oauth/vercel/callback.",
+      "Scopes: Projects, Deployments, Domains, Environment variables (read-write), Teams (read).",
+      "Submit it so it can be installed by link (vercel.com/integrations/<slug>/new). A Marketplace listing is not required.",
+      "Copy the slug, client ID and client secret into Vercel env.",
+    ],
+    implemented: false,
+  },
+  supabase: {
+    env: ["MAGIC_SUPABASE_OAUTH_CLIENT_ID", "MAGIC_SUPABASE_OAUTH_CLIENT_SECRET"],
+    steps: [
+      "In a Supabase organisation you control (not the one hosting this app's data, ideally), open Settings → OAuth Apps → Add application.",
+      "Redirect URI: https://guestlistsocial.com/api/magic/oauth/supabase/callback.",
+      "Scopes: Organizations (read), Projects (read-write), Database (read-write), Auth (read-write), Secrets (read).",
+      "Copy the client ID and secret into Vercel env.",
+    ],
+    implemented: false,
+  },
+  resend: {
+    env: ["MAGIC_RESEND_OAUTH_CLIENT_ID"],
+    steps: [
+      "Register Magic Setup as an OAuth client with Resend (dynamic registration or a client metadata document).",
+      "Redirect URI: https://guestlistsocial.com/api/magic/oauth/resend/callback; request the full_access scope (needed for domains and API keys).",
+      "Copy the client ID into Vercel env.",
+    ],
+    implemented: false,
+  },
+  stripe: {
+    env: ["MAGIC_STRIPE_CONNECT_CLIENT_ID"],
+    steps: ["Optional integration. Planned for Stage 9; no action needed yet."],
+    implemented: false,
+  },
+};
+
+export function providerActivation(id: MagicProviderId): ProviderActivation {
+  const req = REQUIREMENTS[id];
+  const missingEnv = req.env.filter((name) => !process.env[name]);
+  const status = !req.implemented
+    ? "not_implemented"
+    : missingEnv.length > 0
+      ? "awaiting_app_registration"
+      : "available";
+  return { provider: id, status, missingEnv, operatorSteps: req.steps };
+}
+
+export function allProviderActivations(): ProviderActivation[] {
+  return (Object.keys(REQUIREMENTS) as MagicProviderId[]).map(providerActivation);
+}

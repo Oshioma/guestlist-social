@@ -11,8 +11,20 @@
 // ---------------------------------------------------------------------------
 
 import "./portal.css";
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { getViewer } from "../admin-panel/lib/viewer";
+import { isProoferHostRequest } from "./[clientId]/visibility";
+
+// Clients invited from Post Proofer use the portal on that domain, so there it
+// carries Post Proofer's tab title and "P" icon instead of the agency site's.
+export async function generateMetadata(): Promise<Metadata> {
+  if (!(await isProoferHostRequest())) return {};
+  return {
+    title: "Client portal — Post Proofer",
+    icons: { icon: { url: "/proofer-icon.svg", type: "image/svg+xml" } },
+  };
+}
 
 export default async function PortalLayout({
   children,

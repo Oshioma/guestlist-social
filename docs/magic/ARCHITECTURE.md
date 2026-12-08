@@ -1,0 +1,199 @@
+# Magic Setup: architecture
+
+Magic Setup (`/magic`) takes a complete beginner from an idea to a working
+website with the **fewest possible accounts, authorisations and manual steps**.
+Claude communicates intent; Magic's deterministic engine performs real
+infrastructure operations through official provider APIs, in the **customer's
+own accounts**.
+
+## 1. Repository audit (Stage 1)
+
+| Area | Existing Guestlist Social convention | Magic's approach |
+|---|---|---|
+| Framework | Next.js 16 App Router, React 19, TS, Tailwind 4, inline styles + scoped CSS | Same. Magic CSS is scoped under `.mg` (`app/magic/magic.css`). |
+| Auth | Supabase Auth (`@supabase/ssr`), cookie sessions, `/auth/callback`, `/post-login` role dispatch, invite-only sign-up | Same auth.users. Own sign-up (`MAGIC_SIGNUP_ENABLED`) and sign-in pages. `/post-login` routes Magic-only users to `/magic/dashboard`. |
+| Admission | `middleware.ts` deny-by-default for `/app`, `/admin-panel`, `/portal`, `/proofer` | `/magic/*` only refreshes the session in middleware; Magic pages enforce sign-in themselves. A Magic customer gets no Guestlist team/role, so is admitted to nothing in Guestlist. |
+| Tenancy | Teams + `visible_client_ids()` RLS; service role bypasses RLS | Own tenancy: `magic_accounts` + `magic_memberships`, `magic_account_ids()` RLS helper. Reads use the session client; the service role only for bootstrap, audit writes, credentials and admin aggregates. |
+| Migrations | Date-prefixed SQL in `supabase/migrations`, idempotent, applied by `scripts/apply-migrations.sh` | `20261206_magic_foundation.sql`, same style. |
+| Cron | Supabase `pg_cron` + `pg_net` calling `/api/cron/*` with `CRON_SECRET` | Same pattern (user preference: cron on Supabase). Retention runs in pg_cron directly; the workflow tick (Stage 6) calls `/api/magic/cron/tick`. |
+| Rate limiting / bot guard | `check_rate_limit()` RPC, honeypot + timing, Turnstile | Reused. |
+| Form drafts | `lib/draft-storage.ts`, cleared on sign-out | Reused via `useDraft` (never passwords or card details). |
+| Billing | Stripe + `lib/billing/plans.ts` for Guestlist | Separate `lib/magic/config/plans.ts`; Stripe in Stage 9. |
+
+Nothing in Guestlist Social was removed or redesigned. Shared files touched:
+`middleware.ts` (a `/magic` branch + matcher), `app/post-login/page.tsx` (honour a
+`/magic` `next`, route Magic-only users), `lib/auth/next.ts` (Magic auth routes
+can't be a post-login target), `package.json` (test scripts, `tsx`).
+
+## 2. Layers
+
+```
+ Claude ──(MCP, OAuth 2.1)──▶ B. Remote MCP server  /api/magic/mcp      (Stage 2)
+                                    │
+ Browser ──(session cookie)──▶ A. Web app  /magic/*                      (Stage 1)
+                                    │  both call the same service layer
+                                    ▼
+                       lib/magic/server/*  (projects, onboarding, audit, context)
+                                    │
+                    D. Workflow engine  lib/magic/workflow/*              (Stage 6)
+                       persistent state machine + durable jobs (pg_cron tick)
+                                    │
+                    C. Provider adapters  lib/magic/providers/*           (Stages 3–7)
+                       github · vercel (incl. DNS) · supabase · resend · [stripe]
+                                    │
+                    E. Project intelligence  magic_project_context + repo docs
+```
+
+**Extraction boundary.** Everything Magic lives in `app/magic/**`,
+`app/api/magic/**` (from Stage 2), `lib/magic/**`, `tests/magic/**`,
+`docs/magic/**` and `supabase/migrations/*magic*`. `lib/magic` depends on
+Guestlist code only via `lib/supabase/{server,admin}`, `lib/auth/*` (rate limit,
+Turnstile, bot guard) and `lib/draft-storage`. These are small and can be copied
+when extracting.
+
+## 3. Data model (`20261206_magic_foundation.sql`)
+
+| Table | Purpose | Customer access |
+|---|---|---|
+| `magic_accounts`, `magic_memberships` | Tenant + roles (owner/admin/member) | read; owner/admin update account |
+| `magic_projects` | A website; holds `requirements`, `setup_plan`, `onboarding_step`, `domain_workflow` | read; owner/admin insert/update |
+| `magic_provider_connections` | Which provider accounts are connected (metadata only) | read |
+| `magic_credentials` | AES-256-GCM ciphertext of tokens/keys | **none** (service role only) |
+| `magic_provider_resources` | Every external resource, recorded on creation | read |
+| `magic_workflows`, `magic_workflow_steps` | Persistent state machine | read |
+| `magic_jobs` | Durable job queue | **none** |
+| `magic_approvals` | Plans awaiting explicit approval | read |
+| `magic_operation_logs` | Redacted audit log | read |
+| `magic_environment_variables` | Env registry: names, destination, visibility, status. **No values.** | read |
+| `magic_deployments`, `magic_domains`, `magic_dns_snapshots`, `magic_email_configurations` | Infra state | read |
+| `magic_health_checks`, `magic_security_findings`, `magic_backups` | Maintenance | read |
+| `magic_project_context` | Project memory for Claude | read; owner/admin write |
+| `magic_subscriptions`, `magic_usage_events`, `magic_notifications` | Commercial | read (notifications: own + account-wide) |
+| `magic_webhook_events`, `magic_oauth_states`, `magic_platform_admins` | Internal | **none** |
+
+Key constraints: `unique(account_id, idempotency_key)` on workflows; a partial
+unique index allows **one live workflow per project and kind**;
+`unique(project_id, provider, resource_type, external_id)` on resources;
+`unique(provider, event_id)` on webhooks; `unique(project_id, code) where open`
+on findings. Retention: `magic_purge_expired()` runs daily via pg_cron.
+
+## 4. Onboarding: one state, two front doors
+
+Answers live in `magic_projects.requirements`. The web wizard
+(`app/magic/(app)/onboarding`) and the MCP tools (`magic_start`,
+`magic_update_requirements`; Stage 2) both call
+`lib/magic/server/projects.ts#updateRequirements`. The next question is
+**derived** (`nextUnansweredStep`), so either interface resumes exactly where
+the other left off. When complete, `inferSetupPlan()` (pure, unit-tested)
+produces the plan. "Not sure" answers never provision a service.
+
+## 5. Domains: Vercel-first, three workflows
+
+| | Situation | What Magic does |
+|---|---|---|
+| **A** `vercel_url` | No domain | Deploy immediately on `*.vercel.app`. Offer registration later via Vercel's registrar API (with approval: it charges the customer). |
+| **B** `external_dns` | Owns a domain, DNS elsewhere | Detect the provider (DoH NS lookup, fixed resolver: SSRF-safe). Add the domain to the Vercel project, show the exact records from `GET /v6/domains/{d}/config`, and verify by public DNS. Offer, never require, a move to Vercel nameservers. |
+| **C** `vercel_dns` | Domain already on `ns*.vercel-dns.com` | Automate records, www↔apex redirect, SSL verification and email DNS via the Vercel API. |
+
+**Nameserver migration safety** (B → C): (1) snapshot every public record into
+`magic_dns_snapshots` (`pre_migration`); (2) recreate the records on Vercel DNS;
+(3) `missingRecords(snapshot, vercelRecords)` must be empty, with email records
+(`isEmailRecord`) called out; (4) explicit approval; (5) the customer changes
+nameservers at the registrar (or Magic does it via the registrar API for
+Vercel-registered domains); (6) a post-change snapshot is compared again.
+
+**Extensibility.** `DnsProviderAdapter` (`lib/magic/dns/types.ts`) is the only
+interface the domain workflow uses. `vercel` (automated) and `manual`
+(instructions + verification) ship in Stage 7. Cloudflare or Route 53 can be
+added later as new adapters. **Cloudflare is not implemented now.**
+
+## 6. Workflow engine (Stage 6)
+
+Steps are fixed in `lib/magic/workflow/definition.ts` and filtered by the plan:
+collect requirements → determine services → check/request authorisations →
+create repo → starter code → (create DB → migrations) → create Vercel project →
+env vars → connect GitHub↔Vercel → deploy → verify → (domain) → (email) →
+(verify auth) → security checks → docs → complete.
+
+* States: pending, awaiting_authorisation, awaiting_approval, queued, running,
+  retrying, awaiting_external_verification, failed, partially_complete,
+  completed, cancelled.
+* Execution: each step enqueues a `magic_jobs` row (unique `idempotency_key`).
+  A Supabase pg_cron job calls `/api/magic/cron/tick` every minute. The tick
+  claims jobs with `FOR UPDATE SKIP LOCKED`, runs each with a per-step timeout
+  well under the function limit, and reschedules. No long-running HTTP request.
+* Idempotency: before creating anything the step **reconciles** (looks for an
+  existing resource recorded in `magic_provider_resources`, or at the provider by
+  deterministic name). Provider ids are persisted immediately after creation.
+* Retries: exponential backoff with full jitter (`backoffMs`), per-step
+  `max_attempts`. `ProviderError.kind` decides retry vs. ask the customer.
+* Steps flagged `requiresApproval` create a `magic_approvals` row and pause.
+
+## 7. MCP server (Stage 2)
+
+Target: MCP **2025-11-25** over Streamable HTTP (also answers 2025-06-18 and
+2025-03-26 clients). Stateless, JSON responses only (no SSE, no
+`Mcp-Session-Id`), so it scales on serverless functions. Magic is its own
+OAuth 2.1 authorisation server; the customer signs in with their normal Magic
+(Supabase Auth) session.
+
+```
+Claude ──POST /api/magic/mcp (no token)──▶ 401  WWW-Authenticate: Bearer resource_metadata="…"
+       ──GET /.well-known/oauth-protected-resource/api/magic/mcp──▶ { resource, authorization_servers:[<origin>/api/magic/oauth] }
+       ──GET /.well-known/oauth-authorization-server/api/magic/oauth──▶ endpoints, S256, DCR
+       ──POST /api/magic/oauth/register──▶ client_id (public client, no secret)
+browser──GET /magic/oauth/authorize?…──▶ sign in if needed → consent → Approve
+       ◀─302 https://claude.ai/api/mcp/auth_callback?code&state&iss
+Claude ──POST /api/magic/oauth/token (code + PKCE verifier)──▶ access (1 h) + refresh (30 d, rotating)
+       ──POST /api/magic/mcp  Authorization: Bearer mgc_at_…──▶ initialize / tools/list / tools/call
+```
+
+| Piece | File |
+|---|---|
+| Pure OAuth rules (scopes, PKCE, redirect + resource checks, DCR validation, metadata) | `lib/magic/mcp/oauth.ts` |
+| Codes/tokens/grants persistence (hash-only, atomic single use) | `lib/magic/mcp/store.ts` |
+| JSON-RPC core (pure, unit-tested) | `lib/magic/mcp/jsonrpc.ts` |
+| Tools (adapters over `lib/magic/server/projects.ts`) | `lib/magic/mcp/tools.ts` |
+| Token → actor (membership + plan re-read per request) | `lib/magic/mcp/actor.ts` |
+| Routes | `app/api/magic/mcp`, `app/api/magic/oauth/*`, `app/magic/oauth/authorize` |
+| Tables | `magic_mcp_clients`, `magic_mcp_grants`, `magic_mcp_auth_codes`, `magic_mcp_tokens` |
+
+Decisions:
+
+* **Path-scoped issuer** (`<origin>/api/magic/oauth`), so Magic never claims
+  `guestlistsocial.com`'s root OAuth metadata, which other products may need.
+* **DCR only, no CIMD (yet).** Claude uses DCR when CIMD isn't advertised.
+  CIMD means fetching a client-chosen URL server-side (SSRF surface). It can be
+  added with an allowlisted fetcher once needed.
+* **`resource` = request origin + `/api/magic/mcp`**, which equals the URL the user
+  pasted. Tokens are audience-bound to it and rejected anywhere else.
+* **One live grant per (client, user, account).** Reconnecting updates it.
+  Tokens hang off the grant, so revoking the grant (Settings → Disconnect)
+  kills every token at once.
+* **Service-role client for tools**, because an OAuth token is not a Supabase session. Every
+  service function filters by `accountId`, and the e2e suite proves another
+  account's project id is "not found".
+* **Role is re-checked per request**: removing a member or downgrading to
+  `member` takes effect on the next call, not at token expiry.
+* Only catalogue tools whose stage has shipped are advertised
+  (`liveTools()`); a unit test keeps the catalogue and implementation in sync,
+  and no approval-gated tool can go live before the approval flow exists.
+* Results: text summary + `structuredContent`, redacted, capped at 100k chars
+  (Claude's cap is 150k); per-tool timeout (30 s default; 240 s is Claude's).
+
+## 8. Project intelligence
+
+`magic_project_context` (summary, architecture, decisions, known issues,
+outstanding tasks) is seeded at plan time. From Stage 3 it is mirrored into the
+customer repo as `README.md`, `CLAUDE.md`, `AGENTS.md`, `docs/ARCHITECTURE.md`,
+`docs/DATABASE.md`, `docs/DEPLOYMENT.md` and `docs/PROJECT_CONTEXT.md`, and it can
+be refreshed from the repo + verified infra state.
+`magic_get_project_context` serves it to a new Claude conversation ("Magic, load
+my restaurant project").
+
+## 9. Ownership and disconnection
+
+All resources are created in the customer's accounts. Disconnecting a provider
+revokes Magic's token and deletes the ciphertext; deleting the Magic workspace
+deletes Magic's records only. Neither touches the customer's repositories,
+projects, databases or domains.
