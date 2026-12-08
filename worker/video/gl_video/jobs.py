@@ -17,13 +17,13 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from .media import MediaError, make_proxy, make_thumbnail, probe
-from .pipeline import ConfigError, handle_analyse, handle_match
+from .pipeline import ConfigError, handle_analyse, handle_match, handle_plan
 
 log = logging.getLogger("gl_video")
 
 ORIGINALS = "video-originals"
 DERIVED = "video-derived"
-KINDS = ["ingest", "analyse", "match", "purge_original"]
+KINDS = ["ingest", "analyse", "match", "plan", "purge_original"]
 HEARTBEAT_S = 10
 
 
@@ -102,6 +102,7 @@ HANDLERS: dict[str, Callable[[Job], None]] = {
     "ingest": handle_ingest,
     "analyse": handle_analyse,
     "match": handle_match,
+    "plan": handle_plan,
     "purge_original": handle_purge_original,
 }
 

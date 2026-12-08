@@ -11,7 +11,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
-from . import analysis, matcher
+from . import analysis, matcher, planner
 from .vision import Description, GeminiVision, SegmentFrames, VisionProvider
 
 DERIVED = "video-derived"
@@ -37,8 +37,15 @@ def default_llm() -> matcher.LLM:
     return matcher.ClaudeLLM()
 
 
+def default_plan_llm() -> matcher.LLM:
+    default_llm()  # same configuration check
+    # Planning is the creative step: more thinking than per-segment scoring.
+    return matcher.ClaudeLLM(effort=os.environ.get("VIDEO_CLAUDE_PLAN_EFFORT", "medium"))
+
+
 VISION_FACTORY: Callable[[], VisionProvider] = default_vision
 LLM_FACTORY: Callable[[], matcher.LLM] = default_llm
+PLAN_LLM_FACTORY: Callable[[], matcher.LLM] = default_plan_llm
 
 
 def now_iso() -> str:
@@ -242,3 +249,103 @@ def handle_match(job) -> None:
     if latest.get("status") in ("draft", "analysing", "analysed", "failed"):
         values["status"] = "analysed"
     supa.update("video_projects", {"id": project["id"]}, values)
+
+
+# ── plan (one project) ────────────────────────────────────────────────────
+
+
+def _project_segments(supa, project_id: str) -> tuple[list[dict], list[dict]]:
+    assets = supa.select_many("video_assets", {"project_id": f"eq.{project_id}", "archived": "is.false"},
+                              "id,status,duration_s,analysed_at,exclude_from_ai")
+    eligible = [a["id"] for a in assets if a.get("analysed_at") and not a.get("exclude_from_ai")]
+    segments: list[dict] = []
+    for i in range(0, len(eligible), 50):
+        ids = ",".join(eligible[i:i + 50])
+        segments += supa.select_many(
+            "video_segments", {"asset_id": f"in.({ids})"},
+            "id,asset_id,start_s,end_s,description,shot_type,fixable,score_technical,score_interest,usable",
+        )
+    return assets, segments
+
+
+def handle_plan(job) -> None:
+    supa = job.supa
+    project = supa.select_one("video_projects", {"id": job.row["project_id"]})
+    if not project:
+        return
+    report = project.get("analysis") or {}
+    if not report.get("requirements"):
+        raise ConfigError("The footage hasn't been checked against the brief yet.")
+    payload = job.row.get("payload") or {}
+    instruction = str(payload.get("instruction") or "").strip()[:1000]
+    force_count = bool(payload.get("force_count"))
+
+    llm = PLAN_LLM_FACTORY()
+    supa.update("video_projects", {"id": project["id"]},
+                {"status": "planning", "status_message": "Planning your reels"})
+    job.progress(5, "Gathering the best moments", force=True)
+
+    client = _client_context(supa, project["client_id"])
+    settings = supa.select_one("video_client_settings", {"client_id": project["client_id"]}) or {}
+    style = (supa.select_one("video_style_presets", {"id": project["style_preset_id"]})
+             if project.get("style_preset_id") else None)
+    if style and style.get("name") == "Let AI choose":
+        style = None
+    _, segments = _project_segments(supa, project["id"])
+    matches = {m["segment_id"]: m for m in supa.select_many(
+        "video_segment_matches", {"project_id": f"eq.{project['id']}"},
+        "segment_id,score_relevance,score_brand,score_similarity,matched_must_have,category,avoid_hit",
+    )}
+    cands = planner.candidates(segments, matches)
+
+    job.progress(20, f"Planning reels from {len(cands)} strong moments", force=True)
+    plan, _raw = planner.build_plan(llm, project, client, report["requirements"], style, cands,
+                                    instruction=instruction, force_count=force_count)
+    job.progress(85, "Saving the plan", force=True)
+
+    keep_audio = bool(settings.get("keep_natural_audio", True))
+    reel_rows, decision_rows = [], []
+    for i, r in enumerate(plan.reels):
+        rid = str(uuid.uuid4())
+        reel_rows.append({
+            "id": rid, "project_id": project["id"], "position": i, "title": r.title, "theme": r.theme,
+            "purpose": r.purpose, "target_duration_s": r.target_duration_s,
+            "aspect_ratio": project.get("aspect_ratio") or "9:16", "status": "planned",
+            "duration_s": r.duration_s,
+            "settings": {"hook_text": r.hook_text, "cta_text": r.cta_text,
+                         "show_text": False,  # captions/branding stay optional in v1
+                         "notes": r.notes, "style": style["name"] if style else None},
+        })
+        for j, sh in enumerate(r.shots):
+            decision_rows.append({
+                "reel_id": rid, "position": j, "segment_id": sh.segment_id, "asset_id": sh.asset_id,
+                "src_start_s": sh.start_s, "src_end_s": sh.end_s,
+                "audio": {"keep": keep_audio, "gain": 1.0},
+                "transition": {"type": "cut"},
+                "enhance": sh.enhance,
+                "text_overlay": {"role": sh.role},
+            })
+
+    # A new plan replaces the old one (the user asked for it).
+    supa.delete("video_reels", {"project_id": f"eq.{project['id']}"})
+    if reel_rows:
+        supa.insert("video_reels", reel_rows)
+        supa.insert("video_edit_decisions", decision_rows)
+
+    summary = {
+        "generated_at": now_iso(), "requested": plan.requested, "planned": len(plan.reels),
+        "reason": plan.reason, "notes": plan.notes, "dropped": plan.dropped,
+        "candidates": plan.candidates, "unused_relevant": plan.unused_relevant,
+        "instruction": instruction, "force_count": force_count,
+        "brief_version": project.get("brief_version"),
+        "llm_usage": dict(getattr(llm, "usage", {})),
+    }
+    n = len(plan.reels)
+    if n == 0:
+        status, msg = "analysed", plan.reason or "Not enough usable footage that fits the brief to make a reel."
+    else:
+        status = "plan_ready"
+        msg = f"{n} reel{'s' if n != 1 else ''} planned" + (
+            f" (you asked for {plan.requested})" if plan.requested and plan.requested != n else "")
+    supa.update("video_projects", {"id": project["id"]},
+                {"plan": summary, "plan_approved_at": None, "status": status, "status_message": msg})

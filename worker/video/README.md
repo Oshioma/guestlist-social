@@ -22,6 +22,7 @@ large video.
 | `ingest` | ffprobe metadata (duration, resolution, fps, codecs, rotation, HDR), validation, a thumbnail, and a 720p H.264 preview (HDR tone-mapped, upright). Originals are only read. |
 | `analyse` | Queued when `ingest` finishes. On the 720p preview: shot cuts (PySceneDetect), camera motion (tile phase correlation), shake vs. smooth pans vs. "camera moving between shots", sharpness, exposure and audio. Splits each shot into 1–6 s moments, then grabs 3 frames per usable moment and asks Gemini what is visible. Gemini never sees the brief, so it can't "find" what the client hoped for. Unsure moments get a second look as a short clip. |
 | `match` | Queued once every file in the project is analysed (and again whenever the brief changes). Claude turns the brief into must-haves and things to avoid, then scores every moment for relevance and brand fit. Must-haves with no usable footage are reported as **missing**, not faked. Scores are saved only if the brief hasn't changed since the job started. |
+| `plan` | Queued automatically after the first `match` (and whenever someone presses "Make my reels" or "Re-plan"). Claude groups the best moments into distinct reels, each with its own purpose, and picks the shot order, an opening line and the CTA. The worker then enforces the rules: only real usable footage, no reuse across reels unless allowed, shots trimmed inside their moments and fitted to the target length, and no padding. If the footage can't support the requested number of reels, it plans fewer and says why. A re-match after a brief edit never replaces an existing plan. |
 | `purge_original` | Deletes an original after its 90-day retention, unless someone pressed "Keep 90 more days". |
 
 ## One-time setup
@@ -55,7 +56,8 @@ In Supabase → Storage → Settings, raise the **global upload limit to at leas
 
 Optional overrides (secret or env): `GEMINI_MODEL` (default
 `gemini-2.5-flash`), `VIDEO_CLAUDE_MODEL` (default `claude-opus-5-5`),
-`VIDEO_CLAUDE_EFFORT` (default `low`), and `VIDEO_MAX_DESCRIBE_PER_FILE`
+`VIDEO_CLAUDE_EFFORT` (default `low`, for scoring), `VIDEO_CLAUDE_PLAN_EFFORT`
+(default `medium`, for planning), and `VIDEO_MAX_DESCRIBE_PER_FILE`
 (default 400 moments per file).
 
 ### Cost, roughly
@@ -66,6 +68,7 @@ Optional overrides (secret or env): `GEMINI_MODEL` (default
 * **Claude** reads only text (the brief plus one-line descriptions) in batches
   of 60 moments, with the system prompt cached. Editing the brief re-runs only
   this step.
+* **Planning** is one Claude call per plan (up to 220 moments as text).
 * Token usage is saved per file (`video_assets.metadata.analysis.vision_usage`)
   and per project (`video_projects.analysis.llm_usage`).
 

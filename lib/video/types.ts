@@ -75,8 +75,62 @@ export type VideoProject = {
   status_message: string | null;
   analysis: AnalysisReport | Record<string, never>;
   brief_version: number;
+  plan: PlanSummary | Record<string, never>;
+  plan_approved_at: string | null;
   created_at: string;
   updated_at: string;
+};
+
+export type PlanSummary = {
+  generated_at: string;
+  requested: number | null;
+  planned: number;
+  reason: string;
+  notes: string;
+  dropped: { title: string; reason: string }[];
+  candidates: number;
+  unused_relevant: number;
+  instruction: string;
+  force_count: boolean;
+  brief_version: number;
+};
+
+export type ShotView = {
+  id: string;
+  position: number;
+  segment_id: string | null;
+  asset_id: string;
+  filename: string;
+  src_start_s: number;
+  src_end_s: number;
+  role: string | null;
+  enhance: Record<string, boolean>;
+  description: string | null;
+  shot_type: string | null;
+  thumbnail_url: string | null;
+  preview_url: string | null;
+};
+
+export type ReelView = {
+  id: string;
+  position: number;
+  title: string;
+  theme: string;
+  purpose: string;
+  target_duration_s: number | null;
+  duration_s: number | null;
+  aspect_ratio: string;
+  status: string;
+  settings: { hook_text?: string; cta_text?: string; notes?: string[]; style?: string | null };
+  shots: ShotView[];
+};
+
+export const ROLE_LABEL: Record<string, string> = {
+  hook: "Opening",
+  build: "",
+  detail: "Detail",
+  payoff: "Payoff",
+  close: "Ending",
 };
 
 export type MustHaveResult = { id: string; text: string; found: number; segment_ids: string[] };
