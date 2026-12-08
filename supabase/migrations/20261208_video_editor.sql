@@ -363,6 +363,7 @@ end;
 $$;
 
 revoke execute on function public.video_enqueue_job(text, text, uuid, uuid, uuid, jsonb) from public, anon, authenticated;
+grant execute on function public.video_enqueue_job(text, text, uuid, uuid, uuid, jsonb) to service_role;
 
 -- New upload → ingest job (metadata, validation, thumbnail, preview proxy).
 create or replace function public.video_assets_enqueue_ingest()
@@ -415,6 +416,8 @@ end;
 $$;
 
 revoke execute on function public.video_claim_jobs(text, text[], integer, integer) from public, anon, authenticated;
+-- The Modal worker calls this with the service-role key.
+grant execute on function public.video_claim_jobs(text, text[], integer, integer) to service_role;
 
 -- ── RLS: staff only ─────────────────────────────────────────────────────────
 
