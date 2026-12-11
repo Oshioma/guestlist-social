@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState, useTransition } from "react";
 import { clearDraft, readDraft, writeDraft } from "@/lib/draft-storage";
 import {
@@ -147,6 +148,7 @@ export default function ReelPlan(props: Props) {
 
       {reels.map((r, i) => (
         <ReelCard
+          editHref={`/video/projects/${projectId}/reels/${r.id}`}
           key={r.id}
           reel={r}
           index={i}
@@ -253,7 +255,9 @@ function ReelCard({
   onRemake,
   onRemoveReel,
   onError,
+  editHref,
 }: {
+  editHref: string;
   reel: ReelView;
   index: number;
   job?: ReelJob;
@@ -277,11 +281,18 @@ function ReelCard({
             Reel {index + 1}
             {reel.theme ? ` · ${reel.theme}` : ""}
           </div>
-          <h3 className="text-base font-semibold">{reel.title}</h3>
+          <h3 className="text-base font-semibold">
+            <Link href={editHref} className="hover:underline">
+              {reel.title}
+            </Link>
+          </h3>
           {reel.purpose && <p className="text-sm text-zinc-600">{reel.purpose}</p>}
         </div>
         <div className="flex items-center gap-2 text-sm text-zinc-500">
           <ReelStatusPill reel={reel} job={job} outdated={outdated} />
+          <Link href={editHref} className="rounded-lg bg-zinc-100 px-2 py-1 text-xs font-medium text-zinc-800 hover:bg-zinc-200">
+            Open editor
+          </Link>
           <span>
             {dur}s{reel.target_duration_s ? ` of ${reel.target_duration_s}s` : ""} · {reel.shots.length} shots ·{" "}
             {reel.aspect_ratio}

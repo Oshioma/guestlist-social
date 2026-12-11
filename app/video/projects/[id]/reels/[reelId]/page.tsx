@@ -1,0 +1,73 @@
+import { notFound } from "next/navigation";
+import {
+  getProject,
+  listActiveJobs,
+  listFailedJobs,
+  listProjectAssets,
+  listProjectReels,
+  listProjectSegments,
+} from "@/lib/video/server";
+import { friendlyJobError } from "@/lib/video/types";
+import AutoRefresh from "../../../../_components/AutoRefresh";
+import ReelEditor from "./ReelEditor";
+
+export const dynamic = "force-dynamic";
+
+export default async function ReelEditorPage({ params }: { params: Promise<{ id: string; reelId: string }> }) {
+  const { id, reelId } = await params;
+  const project = await getProject(id);
+  if (!project) notFound();
+
+  const [assets, jobs, failedJobs] = await Promise.all([
+    listProjectAssets(project.id),
+    listActiveJobs(project.id),
+    listFailedJobs(project.id),
+  ]);
+  const segments = await listProjectSegments(project.id, assets);
+  const reels = await listProjectReels(project.id, assets, segments);
+  const reelIndex = reels.findIndex((r) => r.id === reelId);
+  if (reelIndex < 0) notFound();
+  const reel = reels[reelIndex];
+
+  // Other moments that could go in this reel, best fit first. Moments already
+  // in another reel are labelled so nobody repeats a shot by accident.
+  const inThisReel = new Set(reel.shots.map((s) => s.segment_id).filter(Boolean));
+  const usedIn = new Map<string, string>();
+  reels.forEach((r, i) => {
+    if (r.id === reel.id) return;
+    for (const s of r.shots) if (s.segment_id && !usedIn.has(s.segment_id)) usedIn.set(s.segment_id, `Reel ${i + 1}`);
+  });
+  const alternatives = segments
+    .filter((s) => s.usable && !inThisReel.has(s.id) && !s.match?.avoid_hit)
+    .map((s) => ({ ...s, usedIn: usedIn.get(s.id) ?? null }))
+    .sort(
+      (a, b) =>
+        Number(Boolean(a.usedIn)) - Number(Boolean(b.usedIn)) ||
+        (b.match?.relevance ?? 0) - (a.match?.relevance ?? 0) ||
+        (b.score_interest ?? 0) - (a.score_interest ?? 0)
+    );
+
+  const pick = (kind: string) => {
+    const j = jobs.find((x) => x.kind === kind && x.reel_id === reel.id);
+    return j ? { kind: j.kind, status: j.status, progress: j.progress, message: j.message } : null;
+  };
+  const renderJob = pick("render");
+  const editJob = pick("edit");
+  const editFailed = failedJobs.find((j) => j.kind === "edit" && j.reel_id === reel.id);
+
+  return (
+    <div>
+      <AutoRefresh active={Boolean(renderJob || editJob) || reel.status === "queued" || reel.status === "rendering"} />
+      <ReelEditor
+        projectId={project.id}
+        projectName={project.name}
+        reel={reel}
+        reelIndex={reelIndex}
+        alternatives={alternatives}
+        renderJob={renderJob}
+        editJob={editJob}
+        editError={editFailed ? friendlyJobError(editFailed.error ?? "unknown error") : null}
+      />
+    </div>
+  );
+}

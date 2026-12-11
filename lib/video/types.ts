@@ -111,6 +111,13 @@ export type ShotView = {
   shot_type: string | null;
   thumbnail_url: string | null;
   preview_url: string | null;
+  locked: boolean;
+  crop: { cx0?: number; cy0?: number; cx1?: number; cy1?: number; zoom?: number; auto?: boolean };
+  audio: { keep?: boolean; gain?: number };
+  asset_duration_s: number | null;
+  src_w: number | null;
+  src_h: number | null;
+  has_audio: boolean;
 };
 
 export type ReelView = {
@@ -134,6 +141,8 @@ export type ReelView = {
     notes?: string[];
     style?: string | null;
     made_from_preview?: string[];
+    last_instruction?: string;
+    last_edit_summary?: string;
   };
   play_url: string | null;
   download_url: string | null;

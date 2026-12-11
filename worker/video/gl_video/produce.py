@@ -12,7 +12,7 @@ import tempfile
 import zipfile
 from datetime import datetime, timezone
 
-from . import render
+from . import editor, planner, render
 from .media import MediaError
 
 log = logging.getLogger("gl_video")
@@ -199,3 +199,90 @@ def handle_export(job) -> None:
         if max((r.get("rendered_at") or "" for r in latest), default="") == stamp and len(latest) == len(reels):
             break
     supa.update("video_projects", {"id": project["id"]}, {"export_path": path, "export_at": now_iso()})
+
+
+def handle_edit(job) -> None:
+    """Apply a natural-language instruction to one reel, then re-make it."""
+    from . import pipeline  # late import: pipeline imports this module's siblings
+
+    supa = job.supa
+    reel = supa.select_one("video_reels", {"id": job.row["reel_id"]})
+    if not reel:
+        return
+    instruction = str((job.row.get("payload") or {}).get("instruction") or "").strip()
+    if not instruction:
+        return
+    project = supa.select_one("video_projects", {"id": reel["project_id"]})
+    llm = pipeline.PLAN_LLM_FACTORY()
+    job.progress(10, "Reading your request", force=True)
+
+    current = supa.select_many("video_edit_decisions", {"reel_id": f"eq.{reel['id']}", "order": "position"})
+    seg_ids = [d["segment_id"] for d in current if d.get("segment_id")]
+    assets = supa.select_many("video_assets", {"project_id": f"eq.{project['id']}", "archived": "is.false"},
+                              "id,analysed_at,exclude_from_ai")
+    eligible = [a["id"] for a in assets if a.get("analysed_at") and not a.get("exclude_from_ai")]
+    segments: list[dict] = []
+    for i in range(0, len(eligible), 50):
+        segments += supa.select_many(
+            "video_segments", {"asset_id": f"in.({','.join(eligible[i:i + 50])})"},
+            "id,asset_id,start_s,end_s,description,shot_type,fixable,score_technical,score_interest,usable",
+        )
+    segs = {s["id"]: s for s in segments}
+    matches = {m["segment_id"]: m for m in supa.select_many(
+        "video_segment_matches", {"project_id": f"eq.{project['id']}"},
+        "segment_id,score_relevance,score_brand,score_similarity,matched_must_have,category,avoid_hit",
+    )}
+    # Moments not already in this reel (nor, without reuse, in another reel).
+    taken = set(seg_ids)
+    if not project.get("allow_reuse"):
+        others = [r["id"] for r in supa.select_many("video_reels", {"project_id": f"eq.{project['id']}"}, "id")
+                  if r["id"] != reel["id"]]
+        if others:
+            taken |= {d["segment_id"] for d in supa.select_many(
+                "video_edit_decisions", {"reel_id": f"in.({','.join(others)})"}, "segment_id") if d.get("segment_id")}
+    cands = [c for c in planner.candidates(segments, matches) if c["id"] not in taken][:120]
+
+    settings_row = supa.select_one("video_client_settings", {"client_id": project["client_id"]}) or {}
+    job.progress(30, "Re-cutting the reel", force=True)
+    result = editor.edit_reel(llm, reel, current, segs, cands, instruction,
+                              keep_audio=bool(settings_row.get("keep_natural_audio", True)))
+
+    latest = supa.select_one("video_reels", {"id": reel["id"]}, "version")
+    if not latest or latest["version"] != reel["version"]:
+        raise MediaError("The reel was changed while the AI was working. Send the request again.")
+
+    keep_cols = ("id", "reel_id", "position", "segment_id", "asset_id", "src_start_s", "src_end_s", "crop",
+                 "audio", "transition", "text_overlay", "enhance", "locked")
+    rows = []
+    for r in result.rows:
+        row = {k: r[k] for k in keep_cols if k in r}
+        row["reel_id"] = reel["id"]
+        for k, default in (("crop", {}), ("audio", {}), ("transition", {}), ("enhance", {}), ("locked", False),
+                           ("text_overlay", None), ("segment_id", None)):
+            row.setdefault(k, default)
+        rows.append(row)
+    with_id = [r for r in rows if r.get("id")]
+    without_id = [r for r in rows if not r.get("id")]
+    supa.delete("video_edit_decisions", {"reel_id": f"eq.{reel['id']}"})
+    if with_id:
+        supa.insert("video_edit_decisions", with_id)
+    if without_id:
+        supa.insert("video_edit_decisions", without_id)
+
+    settings = dict(reel.get("settings") or {})
+    settings.update({"hook_text": result.hook_text, "cta_text": result.cta_text,
+                     "last_instruction": instruction, "last_edit_summary": result.summary})
+    values = {"settings": settings, "version": reel["version"] + 1, "status": "planned", "error": None,
+              "duration_s": round(sum(r["src_end_s"] - r["src_start_s"] for r in rows), 2)}
+    if result.target:
+        values["target_duration_s"] = result.target
+    supa.update("video_reels", {"id": reel["id"]}, values)
+    supa.insert("video_feedback", [{
+        "client_id": project["client_id"], "project_id": project["id"], "reel_id": reel["id"],
+        "action": "instruction", "feedback_type": "ai_edit",
+        "detail": {"instruction": instruction, "summary": result.summary},
+    }])
+    job.progress(95, "Queuing the new cut", force=True)
+    supa.rpc("video_enqueue_render", {"p_reel": reel["id"]})
+    supa.update("video_projects", {"id": project["id"]},
+                {"status": "generating", "status_message": "Making your reels"})
