@@ -12,7 +12,7 @@ import tempfile
 import zipfile
 from datetime import datetime, timezone
 
-from . import editor, planner, render
+from . import editor, look, planner, render
 from .media import MediaError
 
 log = logging.getLogger("gl_video")
@@ -56,9 +56,12 @@ def handle_render(job) -> None:
     asset_ids = sorted({d["asset_id"] for d in decisions})
     assets = {a["id"]: a for a in supa.select_many(
         "video_assets", {"id": f"in.({','.join(asset_ids)})"},
-        "id,original_filename,storage_path,proxy_path,original_deleted_at,width,height,has_audio,metadata",
+        "id,original_filename,storage_path,proxy_path,original_deleted_at,width,height,has_audio,metadata,duration_s",
     )}
     settings = reel.get("settings") or {}
+    preset = (supa.select_one("video_style_presets", {"id": project["style_preset_id"]})
+              if project.get("style_preset_id") else None)
+    reel_look = look.resolve_look(preset, settings.get("look"))
     show_text = bool(settings.get("show_text"))
     hook = (settings.get("hook_text") or "").strip() if show_text else ""
     cta = (settings.get("cta_text") or "").strip() if show_text else ""
@@ -96,6 +99,7 @@ def handle_render(job) -> None:
             has_audio=bool(a.get("has_audio")),
             crop=crop, enhance=d.get("enhance") or {}, audio=d.get("audio") or {},
             text=text, text_pos=pos,
+            tail_s=max(0.0, float(a.get("duration_s") or end) - end),
         ))
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -103,6 +107,7 @@ def handle_render(job) -> None:
         duration = render.render_reel(
             shots, reel.get("aspect_ratio") or "9:16", out,
             on_progress=lambda f, m: job.progress(5 + int(f * 85), m),
+            look=reel_look,
         )
         cover = os.path.join(tmp, "cover.jpg")
         render.poster(out, cover, at=min(0.6, duration / 2))
@@ -121,6 +126,7 @@ def handle_render(job) -> None:
            if p and not p.startswith(base)]
     settings = dict(settings)
     settings["made_from_preview"] = sorted(from_preview)
+    settings["look_used"] = reel_look.as_dict()
     supa.update("video_reels", {"id": reel["id"]}, {
         "status": "ready", "error": None, "render_path": f"{base}.mp4", "thumbnail_path": f"{base}.jpg",
         "duration_s": duration, "rendered_at": now_iso(), "rendered_version": version, "settings": settings,
@@ -244,8 +250,12 @@ def handle_edit(job) -> None:
 
     settings_row = supa.select_one("video_client_settings", {"client_id": project["client_id"]}) or {}
     job.progress(30, "Re-cutting the reel", force=True)
+    preset = (supa.select_one("video_style_presets", {"id": project["style_preset_id"]})
+              if project.get("style_preset_id") else None)
+    current_look = look.resolve_look(preset, (reel.get("settings") or {}).get("look"))
     result = editor.edit_reel(llm, reel, current, segs, cands, instruction,
-                              keep_audio=bool(settings_row.get("keep_natural_audio", True)))
+                              keep_audio=bool(settings_row.get("keep_natural_audio", True)),
+                              current_look=current_look)
 
     latest = supa.select_one("video_reels", {"id": reel["id"]}, "version")
     if not latest or latest["version"] != reel["version"]:
@@ -272,6 +282,13 @@ def handle_edit(job) -> None:
     settings = dict(reel.get("settings") or {})
     settings.update({"hook_text": result.hook_text, "cta_text": result.cta_text,
                      "last_instruction": instruction, "last_edit_summary": result.summary})
+    if result.grade or result.transition:
+        override = dict(settings.get("look") or {})
+        if result.grade:
+            override["grade"] = result.grade
+        if result.transition:
+            override["transition"] = result.transition
+        settings["look"] = override
     values = {"settings": settings, "version": reel["version"] + 1, "status": "planned", "error": None,
               "duration_s": round(sum(r["src_end_s"] - r["src_start_s"] for r in rows), 2)}
     if result.target:

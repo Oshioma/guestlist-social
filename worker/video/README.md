@@ -28,6 +28,10 @@ large video.
 | `export` | When the last reel finishes: a ZIP of every made reel plus `footage-usage.csv` (which source seconds each reel used) and `project-report.json`. |
 | `purge_original` | Deletes an original after its 90-day retention, unless someone pressed "Keep 90 more days". |
 
+### Look (style presets)
+
+The project's style sets the colour grade (natural, warm, cool, cinematic, punchy, soft, black & white), how shots join (straight cuts, crossfade, or fade through black) and the text style. A reel can override the grade and joins in the editor, or by asking the AI ("make it warmer"). Before grading, white balance and brightness are evened out between shots: each one moves 60% of the way towards the reel's median, within ±12% colour and a 0.8–1.25 gamma, so a deliberately moody shot keeps its feel. Crossfades borrow a few frames after each cut point, so the reel keeps its length. The look used is saved on the reel (`settings.look_used`).
+
 ## One-time setup
 
 ```bash

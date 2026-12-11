@@ -143,6 +143,8 @@ export type ReelView = {
     made_from_preview?: string[];
     last_instruction?: string;
     last_edit_summary?: string;
+    look?: { grade?: Grade; transition?: Transition };
+    look_used?: ReelLook;
   };
   play_url: string | null;
   download_url: string | null;
@@ -268,6 +270,45 @@ export type StylePreset = {
   is_trend: boolean;
   active: boolean;
   sort_order: number;
+  grade: Grade;
+  transition: Transition;
+  transition_s: number;
+  text_style: TextStyle;
+  match_shots: boolean;
+};
+
+// The look of a reel (set by its style, overridable per reel).
+export const GRADES = ["natural", "warm", "cool", "cinematic", "punchy", "soft", "mono"] as const;
+export type Grade = (typeof GRADES)[number];
+export const GRADE_LABEL: Record<Grade, string> = {
+  natural: "Natural",
+  warm: "Warm",
+  cool: "Cool",
+  cinematic: "Cinematic",
+  punchy: "Punchy",
+  soft: "Soft & faded",
+  mono: "Black & white",
+};
+export const TRANSITIONS = ["cut", "crossfade", "dip"] as const;
+export type Transition = (typeof TRANSITIONS)[number];
+export const TRANSITION_LABEL: Record<Transition, string> = {
+  cut: "Straight cuts",
+  crossfade: "Crossfade",
+  dip: "Fade through black",
+};
+export const TEXT_STYLES = ["bold_box", "clean", "outline"] as const;
+export type TextStyle = (typeof TEXT_STYLES)[number];
+export const TEXT_STYLE_LABEL: Record<TextStyle, string> = {
+  bold_box: "White on dark box",
+  clean: "Clean with shadow",
+  outline: "Outlined",
+};
+export type ReelLook = {
+  grade: Grade;
+  transition: Transition;
+  transition_s: number;
+  text_style: TextStyle;
+  match_shots: boolean;
 };
 
 export type ClientVideoSettings = {

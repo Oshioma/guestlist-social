@@ -17,6 +17,7 @@ import json
 from dataclasses import dataclass
 
 from . import planner
+from .look import GRADES, TRANSITIONS, Look
 from .matcher import LLM
 from .media import MediaError
 
@@ -31,8 +32,10 @@ SCHEMA = {
         "hook_text": {"type": "string"},
         "cta_text": {"type": "string"},
         "summary": {"type": "string"},
+        "grade": {"type": "string", "enum": ["keep", *GRADES]},
+        "transition": {"type": "string", "enum": ["keep", *TRANSITIONS]},
     },
-    "required": ["shots", "target_duration_s", "hook_text", "cta_text", "summary"],
+    "required": ["shots", "target_duration_s", "hook_text", "cta_text", "summary", "grade", "transition"],
     "additionalProperties": False,
 }
 
@@ -52,6 +55,12 @@ needs; keep everything else as it is.
 - target_duration_s: the new overall length if the request changes it, else 0.
 - hook_text / cta_text: the on-screen opening line and closing call to
   action. Repeat the current ones unless the request asks to change them.
+- grade / transition: the reel's colour look and how shots join. "keep"
+  unless the request is about colour, mood of the picture or transitions
+  (e.g. "warmer" -> warm, "black and white" -> mono, "smoother cuts" ->
+  crossfade, "hard cuts" -> cut). Grades: natural, warm, cool, cinematic
+  (teal/orange, filmic), punchy (contrast, saturated), soft (faded, gentle),
+  mono (black and white). Joins: cut, crossfade, dip (through black).
 - summary: one plain sentence for the editor about what you changed (and
   anything you couldn't do)."""
 
@@ -63,6 +72,8 @@ class EditResult:
     cta_text: str
     summary: str
     target: int | None
+    grade: str | None = None        # None = unchanged
+    transition: str | None = None
 
 
 def _f(v, d=0.0) -> float:
@@ -82,7 +93,7 @@ def _bounds(d: dict, segs: dict[str, dict]) -> tuple[float, float]:
 
 
 def build_prompt(reel: dict, current: list[dict], segs: dict[str, dict], cands: list[dict],
-                 instruction: str) -> tuple[str, dict[str, dict], dict[str, dict]]:
+                 instruction: str, current_look: Look | None = None) -> tuple[str, dict[str, dict], dict[str, dict]]:
     cur_refs: dict[str, dict] = {}
     new_refs: dict[str, dict] = {}
     settings = reel.get("settings") or {}
@@ -92,6 +103,7 @@ def build_prompt(reel: dict, current: list[dict], segs: dict[str, dict], cands: 
          f"Current length: {round(sum(_f(d['src_end_s']) - _f(d['src_start_s']) for d in current), 1)}s."),
         f"Current opening text: {json.dumps(settings.get('hook_text') or '')}",
         f"Current closing text: {json.dumps(settings.get('cta_text') or '')}",
+        f"Current look: grade {(current_look or Look()).grade}, joins {(current_look or Look()).transition}.",
         f"Request: {instruction}",
         "",
         "Current shots, in order:",
@@ -166,8 +178,8 @@ def apply_edit(reply: dict, current: list[dict], segs: dict[str, dict], cur_refs
 
 
 def edit_reel(llm: LLM, reel: dict, current: list[dict], segs: dict[str, dict], cands: list[dict],
-              instruction: str, keep_audio: bool = True) -> EditResult:
-    prompt, cur_refs, new_refs = build_prompt(reel, current, segs, cands, instruction)
+              instruction: str, keep_audio: bool = True, current_look: Look | None = None) -> EditResult:
+    prompt, cur_refs, new_refs = build_prompt(reel, current, segs, cands, instruction, current_look)
     reply = llm.json(SYSTEM, prompt, SCHEMA)
     rows = apply_edit(reply, current, segs, cur_refs, new_refs, keep_audio)
     settings = reel.get("settings") or {}
@@ -180,4 +192,6 @@ def edit_reel(llm: LLM, reel: dict, current: list[dict], segs: dict[str, dict], 
                      else settings.get("cta_text") or "").strip()[:80],
         summary=str(reply.get("summary") or "").strip()[:400],
         target=max(5, min(180, target)) if target else None,
+        grade=reply.get("grade") if reply.get("grade") in GRADES else None,
+        transition=reply.get("transition") if reply.get("transition") in TRANSITIONS else None,
     )

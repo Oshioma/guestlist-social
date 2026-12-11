@@ -106,7 +106,9 @@ class FakeSupa:
             "video_reels": {"r1": {"id": "r1", "project_id": "p1", "title": "Food", "version": 3,
                                    "settings": {"hook_text": "Fresh"}, "target_duration_s": 15},
                             "r2": {"id": "r2", "project_id": "p1", "title": "Other", "version": 1, "settings": {}}},
-            "video_projects": {"p1": {"id": "p1", "client_id": 7, "allow_reuse": False}},
+            "video_projects": {"p1": {"id": "p1", "client_id": 7, "allow_reuse": False, "style_preset_id": "sp1"}},
+            "video_style_presets": {"sp1": {"id": "sp1", "name": "Cinematic", "grade": "cinematic",
+                                            "transition": "crossfade"}},
             "video_edit_decisions": {d["id"]: dict(d) for d in current},
             "video_assets": {"a1": {"id": "a1", "project_id": "p1", "analysed_at": "x", "archived": False}},
             "video_segments": dict(segs),
@@ -160,7 +162,8 @@ def test_edit_job_end_to_end(setup, monkeypatch):
         assert not any(o.get("desc") == "moment 8" for o in offered.values())  # used by reel 2
         m = next(k for k, o in offered.items() if o.get("desc") == "moment 5")
         return {"shots": [{"ref": "c1", "seconds": 1.5}, {"ref": "c2", "seconds": 3}, {"ref": m, "seconds": 2}],
-                "target_duration_s": 0, "hook_text": "Fresh", "cta_text": "", "summary": "Faster, new ending"}
+                "target_duration_s": 0, "hook_text": "Fresh", "cta_text": "", "summary": "Faster, new ending",
+                "grade": "warm", "transition": "keep"}
 
     llm.json = reply
     monkeypatch.setattr(pipeline, "PLAN_LLM_FACTORY", lambda: llm)
@@ -175,5 +178,22 @@ def test_edit_job_end_to_end(setup, monkeypatch):
     r = supa.t["video_reels"]["r1"]
     assert r["version"] == 4 and r["status"] == "planned"
     assert r["settings"]["last_edit_summary"] == "Faster, new ending"
+    assert "Current look: grade cinematic, joins crossfade." in llm.prompt
+    assert r["settings"]["look"] == {"grade": "warm"}  # transition "keep" → preset's crossfade stays
     assert supa.rpcs == [("video_enqueue_render", {"p_reel": "r1"})]
     assert next(iter(supa.t["video_feedback"].values()))["action"] == "instruction"
+
+
+def test_look_values_from_the_model_are_validated(setup):
+    segs, current, cands = setup
+    base = {"shots": [{"ref": "c1", "seconds": 2}], "target_duration_s": 0, "hook_text": "", "cta_text": "",
+            "summary": ""}
+    r = editor.edit_reel(Scripted({**base, "grade": "keep", "transition": "keep"}), {"settings": {}},
+                         current, segs, cands, "x")
+    assert (r.grade, r.transition) == (None, None)
+    r = editor.edit_reel(Scripted({**base, "grade": "mono", "transition": "dip"}), {"settings": {}},
+                         current, segs, cands, "black and white with soft joins")
+    assert (r.grade, r.transition) == ("mono", "dip")
+    r = editor.edit_reel(Scripted({**base, "grade": "sepia-ish", "transition": "wipe"}), {"settings": {}},
+                         current, segs, cands, "x")
+    assert (r.grade, r.transition) == (None, None)
