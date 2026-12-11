@@ -35,6 +35,29 @@ export const VIDEO_MAX_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB
 
 export const ORIGINALS_BUCKET = "video-originals";
 export const DERIVED_BUCKET = "video-derived";
+export const MUSIC_BUCKET = "video-music";
+export const MUSIC_EXTENSIONS = ["mp3", "wav", "m4a", "aac", "flac", "ogg"] as const;
+export const MUSIC_MAX_BYTES = 200 * 1024 * 1024; // 200 MB
+
+export type MusicTrack = {
+  id: string;
+  client_id: number | null; // null = house library
+  title: string;
+  artist: string;
+  mood: string[];
+  rights_note: string;
+  storage_path: string;
+  status: "uploaded" | "ready" | "failed";
+  error: string | null;
+  duration_s: number | null;
+  bpm: number | null;
+  start_s: number;
+  active: boolean;
+  created_at: string;
+};
+export type MusicTrackView = MusicTrack & { play_url: string | null; client_name: string | null };
+
+export const MOODS = ["Upbeat", "Chill", "Emotional", "Luxury", "Fun", "Dramatic", "Acoustic", "Electronic"] as const;
 
 // How long before deletion the "back up your originals" prompt appears.
 export const RETENTION_WARNING_DAYS = 14;
@@ -79,6 +102,9 @@ export type VideoProject = {
   plan_approved_at: string | null;
   export_path: string | null;
   export_at: string | null;
+  music_track_id: string | null;
+  beat_sync: boolean;
+  music_volume: number;
   created_at: string;
   updated_at: string;
 };
@@ -145,6 +171,9 @@ export type ReelView = {
     last_edit_summary?: string;
     look?: { grade?: Grade; transition?: Transition };
     look_used?: ReelLook;
+    // Absent = follow the project. track_id null = no music on this reel.
+    music?: { track_id?: string | null; beat_sync?: boolean; volume?: number };
+    music_used?: { track_id: string; title: string; beat_sync: boolean; volume: number } | null;
   };
   play_url: string | null;
   download_url: string | null;

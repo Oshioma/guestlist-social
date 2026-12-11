@@ -12,12 +12,13 @@ import tempfile
 import zipfile
 from datetime import datetime, timezone
 
-from . import editor, look, planner, render
+from . import editor, look, music, planner, render
 from .media import MediaError
 
 log = logging.getLogger("gl_video")
 DERIVED = "video-derived"
 ORIGINALS = "video-originals"
+MUSIC = "video-music"
 
 
 def now_iso() -> str:
@@ -62,6 +63,7 @@ def handle_render(job) -> None:
     preset = (supa.select_one("video_style_presets", {"id": project["style_preset_id"]})
               if project.get("style_preset_id") else None)
     reel_look = look.resolve_look(preset, settings.get("look"))
+    track, beat_sync, volume = _music_for(supa, project, settings)
     show_text = bool(settings.get("show_text"))
     hook = (settings.get("hook_text") or "").strip() if show_text else ""
     cta = (settings.get("cta_text") or "").strip() if show_text else ""
@@ -102,12 +104,21 @@ def handle_render(job) -> None:
             tail_s=max(0.0, float(a.get("duration_s") or end) - end),
         ))
 
+    bed = None
+    if track:
+        bed = music.MusicBed(src=supa.signed_url(MUSIC, track["storage_path"]),
+                             start_s=float(track.get("start_s") or 0), volume=volume)
+        if beat_sync:
+            beats = [float(b) - bed.start_s for b in (track.get("beats") or []) if float(b) >= bed.start_s]
+            shots = music.fit_shots_to_beats(shots, beats, [bool(d.get("locked")) for d in decisions])
+
     with tempfile.TemporaryDirectory() as tmp:
         out = os.path.join(tmp, "reel.mp4")
         duration = render.render_reel(
             shots, reel.get("aspect_ratio") or "9:16", out,
             on_progress=lambda f, m: job.progress(5 + int(f * 85), m),
             look=reel_look,
+            music=bed,
         )
         cover = os.path.join(tmp, "cover.jpg")
         render.poster(out, cover, at=min(0.6, duration / 2))
@@ -127,6 +138,8 @@ def handle_render(job) -> None:
     settings = dict(settings)
     settings["made_from_preview"] = sorted(from_preview)
     settings["look_used"] = reel_look.as_dict()
+    settings["music_used"] = ({"track_id": track["id"], "title": track["title"], "beat_sync": beat_sync,
+                               "volume": volume} if track else None)
     supa.update("video_reels", {"id": reel["id"]}, {
         "status": "ready", "error": None, "render_path": f"{base}.mp4", "thumbnail_path": f"{base}.jpg",
         "duration_s": duration, "rendered_at": now_iso(), "rendered_version": version, "settings": settings,
@@ -136,6 +149,62 @@ def handle_render(job) -> None:
             supa.remove(DERIVED, old)
         except Exception as err:  # noqa: BLE001 — leftovers are harmless; never fail a good render
             log.warning("couldn't remove old render files: %s", err)
+
+
+def _music_for(supa, project: dict, settings: dict) -> tuple[dict | None, bool, float]:
+    """The reel's music: its own choice (settings.music) or the project's.
+    Only a ready track from the house library or this client is used."""
+    own = settings.get("music")
+    track_id = own.get("track_id") if isinstance(own, dict) and "track_id" in own else project.get("music_track_id")
+    o = own if isinstance(own, dict) else {}
+    beat_sync = bool(o.get("beat_sync", project.get("beat_sync", True)))
+    try:
+        volume = float(o.get("volume", project.get("music_volume", 0.8)))
+    except (TypeError, ValueError):
+        volume = 0.8
+    volume = min(1.5, max(0.0, volume))
+    if not track_id:
+        return None, beat_sync, volume
+    t = supa.select_one("video_music_tracks", {"id": track_id})
+    if not t or t.get("status") != "ready" or not t.get("active", True):
+        return None, beat_sync, volume
+    if t.get("client_id") not in (None, project.get("client_id")):
+        return None, beat_sync, volume
+    return t, beat_sync, volume
+
+
+def _music_report(supa, used: dict | None) -> dict | None:
+    """Track + licence note for the export, so it's clear what music was used."""
+    if not used:
+        return None
+    t = supa.select_one("video_music_tracks", {"id": used.get("track_id")}) if used.get("track_id") else None
+    return {"title": used.get("title"), "artist": (t or {}).get("artist") or "",
+            "licence": (t or {}).get("rights_note") or "", "cut_to_beat": bool(used.get("beat_sync"))}
+
+
+def handle_music(job) -> None:
+    """Read a new track's length, tempo and beats."""
+    supa = job.supa
+    track_id = (job.row.get("payload") or {}).get("track_id")
+    t = supa.select_one("video_music_tracks", {"id": track_id}) if track_id else None
+    if not t:
+        return
+    job.progress(10, "Listening to the track", force=True)
+    try:
+        info = music.analyse(supa.signed_url(MUSIC, t["storage_path"]))
+    except Exception as err:
+        last = int(job.row.get("attempts") or 1) >= int(job.row.get("max_attempts") or 3)
+        if isinstance(err, MediaError) or last:
+            supa.update("video_music_tracks", {"id": t["id"]}, {"status": "failed", "error": str(err)[:300]})
+        raise
+    if len(info.beats) < 8:
+        msg = "No steady beat found in this track. It can still be used, without cutting to the beat."
+    else:
+        msg = None
+    supa.update("video_music_tracks", {"id": t["id"]}, {
+        "status": "ready", "error": msg, "duration_s": info.duration_s, "bpm": info.bpm,
+        "beats": info.beats, "start_s": info.start_s,
+    })
 
 
 def _usage_csv(reels: list[dict], decisions: list[dict], assets: dict[str, dict]) -> str:
@@ -188,7 +257,8 @@ def handle_export(job) -> None:
                     "project": project.get("name"),
                     "generated_at": now_iso(),
                     "reels": [{"title": r["title"], "theme": r.get("theme"), "purpose": r.get("purpose"),
-                               "duration_s": r.get("duration_s"), "aspect_ratio": r.get("aspect_ratio")}
+                               "duration_s": r.get("duration_s"), "aspect_ratio": r.get("aspect_ratio"),
+                               "music": _music_report(supa, (r.get("settings") or {}).get("music_used"))}
                               for r in reels],
                     "analysis": {k: (project.get("analysis") or {}).get(k)
                                  for k in ("stats", "missing", "excluded_reasons")},

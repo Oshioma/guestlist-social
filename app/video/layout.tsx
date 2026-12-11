@@ -20,6 +20,7 @@ export default async function VideoLayout({ children }: { children: React.ReactN
             <NavLink href="/video">Projects</NavLink>
             <NavLink href="/video/clients">Clients</NavLink>
             <NavLink href="/video/styles">Styles</NavLink>
+            <NavLink href="/video/music">Music</NavLink>
           </nav>
           <Link href="/app/dashboard" className="ml-auto text-sm text-zinc-500 hover:text-zinc-900">
             ← Back to Guestlist

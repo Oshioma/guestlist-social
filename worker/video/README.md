@@ -27,6 +27,11 @@ large video.
 | `render` | One per reel, queued straight after planning (or on "Approve plan & make" when approval is on) and on "Make again". Each shot is cut from the **original** (or the 720p preview once the original has been deleted after 90 days), HDR tone-mapped, then fixed where flagged (stabilise with vid.stab, brighten, sharpen). It's reframed to 9:16, 1:1 or 16:9 around the subject, using faces when the YuNet model is in the image and saliency + motion otherwise, with an eased pan when the subject moves. Optional opening/closing text is added, audio fades at each cut, and the result is joined and loudness-levelled to -14 LUFS. The auto framing is saved on each shot so it can be adjusted later. Each request carries the reel's version, so a stale render is discarded. |
 | `export` | When the last reel finishes: a ZIP of every made reel plus `footage-usage.csv` (which source seconds each reel used) and `project-report.json`. |
 | `purge_original` | Deletes an original after its 90-day retention, unless someone pressed "Keep 90 more days". |
+| `music` | When a track is added to the Music library (or retried). Reads its length, tempo and beat times (numpy: spectral-flux onsets, autocorrelation tempo, dynamic-programming beat tracker) and where the music gets going after a quiet intro. A track with no steady beat can still be used, just not cut to the beat. |
+
+### Music
+
+A project picks a track from the house library or the client's own tracks; a reel can choose another or none. With **cut to the beat** on, each cut moves to the nearest beat it can reach: a shot changes by at most 35%, never drops below 0.6 s, never runs past the footage, and locked shots keep their exact length. The music starts where it gets going, loops if the reel is longer, fades in and out, and dips under the footage's own sound (sidechain compression) before everything is levelled to -14 LUFS. The track and its licence note go into `project-report.json` in the export.
 
 ### Look (style presets)
 

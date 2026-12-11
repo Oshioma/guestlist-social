@@ -24,6 +24,7 @@ import {
   removeShot,
   replaceShot,
   saveReelLook,
+  saveReelMusic,
   trimShot,
   updateShot,
 } from "../../../../actions";
@@ -41,6 +42,7 @@ type Props = {
   reelIndex: number;
   alternatives: Alt[];
   styleLook: { name: string; grade: Grade; transition: Transition };
+  music: MusicChoices;
   renderJob: Job;
   editJob: Job;
   editError: string | null;
@@ -194,6 +196,7 @@ export default function ReelEditor(props: Props) {
       </div>
 
       <LookPanel reel={reel} styleLook={props.styleLook} busy={busy} run={run} />
+      <MusicPanel reel={reel} music={props.music} busy={busy} run={run} />
 
       {/* Shots */}
       <div className="space-y-2">
@@ -767,6 +770,61 @@ function LookPanel({
       <span className="text-xs text-zinc-500">
         Style: {styleLook.name}
       </span>
+    </div>
+  );
+}
+
+type MusicChoices = {
+  tracks: { id: string; title: string; bpm: number | null; ready: boolean }[];
+  projectTitle: string | null;
+  projectBeatSync: boolean;
+};
+
+function MusicPanel({ reel, music, busy, run }: { reel: ReelView; music: MusicChoices; busy: boolean; run: Run }) {
+  const own = reel.settings.music;
+  const mode: "project" | "none" | "track" =
+    own && "track_id" in own ? (own.track_id ? "track" : "none") : "project";
+  const value = mode === "project" ? "" : mode === "none" ? "none" : (own?.track_id as string);
+  const beatSync = own?.beat_sync ?? music.projectBeatSync;
+  const hasMusic = mode === "track" || (mode === "project" && Boolean(music.projectTitle));
+  const select = "rounded-lg border border-zinc-200 bg-white px-2 py-1.5 text-sm disabled:opacity-50";
+  const used = reel.settings.music_used;
+
+  const save = (v: string, sync: boolean | null) =>
+    run(() =>
+      saveReelMusic({
+        reelId: reel.id,
+        mode: v === "" ? "project" : v === "none" ? "none" : "track",
+        trackId: v && v !== "none" ? v : null,
+        beatSync: sync,
+      })
+    );
+
+  return (
+    <div className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-2xl border border-zinc-200 bg-white px-5 py-4">
+      <span className="text-base font-semibold">Music</span>
+      <select className={select} disabled={busy} value={value} onChange={(e) => save(e.target.value, own?.beat_sync ?? null)}>
+        <option value="">As the project ({music.projectTitle ?? "no music"})</option>
+        <option value="none">No music</option>
+        {music.tracks.map((t) => (
+          <option key={t.id} value={t.id}>
+            {t.title}
+            {t.bpm ? ` · ${Math.round(Number(t.bpm))} BPM` : t.ready ? "" : " · still listening…"}
+          </option>
+        ))}
+      </select>
+      {hasMusic && (
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" disabled={busy} checked={beatSync} onChange={(e) => save(value, e.target.checked)} />
+          Cut to the beat
+        </label>
+      )}
+      {used && (
+        <span className="text-xs text-zinc-500">
+          Made with {used.title}
+          {used.beat_sync ? ", cut to the beat" : ""}
+        </span>
+      )}
     </div>
   );
 }

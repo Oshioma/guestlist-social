@@ -4,9 +4,12 @@ import { createClient } from "@/lib/supabase/server";
 import { getMemberAccess, type MemberAccess } from "@/lib/auth/permissions";
 import {
   DERIVED_BUCKET,
+  MUSIC_BUCKET,
   ORIGINALS_BUCKET,
   RETENTION_WARNING_DAYS,
   type ClientVideoSettings,
+  type MusicTrack,
+  type MusicTrackView,
   type SegmentView,
   type ReelView,
   type ShotView,
@@ -498,4 +501,37 @@ export async function exportDownloadUrl(
     .from(DERIVED_BUCKET)
     .createSignedUrl(project.export_path, 60 * 60, { download: `${name}.zip` });
   return data?.signedUrl ?? null;
+}
+
+// Music library. With a client id: the house library plus that client's own
+// tracks (what a project for that client may use). Without: everything.
+export async function listMusicTracks(
+  clientId?: number,
+  opts: { includeInactive?: boolean; withUrls?: boolean } = {}
+): Promise<MusicTrackView[]> {
+  const supabase = await createClient();
+  let q = supabase.from("video_music_tracks").select("*").order("created_at", { ascending: false });
+  if (clientId !== undefined) q = q.or(`client_id.is.null,client_id.eq.${Number(clientId)}`);
+  if (!opts.includeInactive) q = q.eq("active", true);
+  const { data } = await q;
+  const tracks = (data ?? []) as MusicTrack[];
+
+  const clientIds = [...new Set(tracks.map((t) => t.client_id).filter((c): c is number => c != null))];
+  const names = new Map<number, string>();
+  if (clientIds.length) {
+    const { data: cs } = await supabase.from("clients").select("id, name").in("id", clientIds);
+    for (const c of cs ?? []) names.set(c.id as number, c.name as string);
+  }
+  const urls = new Map<string, string>();
+  if (opts.withUrls && tracks.length) {
+    const { data: signed } = await supabase.storage
+      .from(MUSIC_BUCKET)
+      .createSignedUrls(tracks.map((t) => t.storage_path), 60 * 60);
+    for (const x of signed ?? []) if (x.path && x.signedUrl) urls.set(x.path, x.signedUrl);
+  }
+  return tracks.map((t) => ({
+    ...t,
+    play_url: urls.get(t.storage_path) ?? null,
+    client_name: t.client_id != null ? names.get(t.client_id) ?? null : null,
+  }));
 }

@@ -10,6 +10,7 @@ import {
   exportDownloadUrl,
   listProjectSegments,
   listStylePresets,
+  listMusicTracks,
 } from "@/lib/video/server";
 import { formatDuration, friendlyJobError, type AnalysisReport, type PlanSummary } from "@/lib/video/types";
 import AutoRefresh from "../../_components/AutoRefresh";
@@ -19,6 +20,7 @@ import AssetGrid from "./AssetGrid";
 import FootageBrowser from "./FootageBrowser";
 import RecheckButton from "./RecheckButton";
 import ReelPlan from "./ReelPlan";
+import MusicCard from "./MusicCard";
 
 export const dynamic = "force-dynamic";
 
@@ -27,12 +29,13 @@ export default async function VideoProjectPage({ params }: { params: Promise<{ i
   const project = await getProject(id);
   if (!project) notFound();
 
-  const [client, assets, jobs, failedJobs, presets] = await Promise.all([
+  const [client, assets, jobs, failedJobs, presets, tracks] = await Promise.all([
     getClient(project.client_id),
     listProjectAssets(project.id),
     listActiveJobs(project.id),
     listFailedJobs(project.id),
     listStylePresets(true),
+    listMusicTracks(project.client_id, { withUrls: true }),
   ]);
   const segments = await listProjectSegments(project.id, assets);
   const reels = await listProjectReels(project.id, assets, segments);
@@ -208,6 +211,13 @@ export default async function VideoProjectPage({ params }: { params: Promise<{ i
         </div>
 
         <div className="space-y-6">
+          <MusicCard
+            projectId={project.id}
+            tracks={tracks}
+            trackId={project.music_track_id}
+            beatSync={project.beat_sync ?? true}
+            volume={Number(project.music_volume ?? 0.8)}
+          />
           <Card className="space-y-3">
             <h2 className="text-base font-semibold">Brief</h2>
             {project.objective && <div className="text-sm font-medium">{project.objective}</div>}
