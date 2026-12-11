@@ -2,7 +2,20 @@
 
 import Link from "next/link";
 import { useState, useTransition } from "react";
-import { FIX_LABEL, ROLE_LABEL, formatDuration, type ReelView, type SegmentView, type ShotView } from "@/lib/video/types";
+import {
+  FIX_LABEL,
+  GRADES,
+  GRADE_LABEL,
+  ROLE_LABEL,
+  TRANSITIONS,
+  TRANSITION_LABEL,
+  formatDuration,
+  type Grade,
+  type ReelView,
+  type SegmentView,
+  type ShotView,
+  type Transition,
+} from "@/lib/video/types";
 import {
   addShot,
   aiEditReel,
@@ -10,6 +23,7 @@ import {
   remakeReel,
   removeShot,
   replaceShot,
+  saveReelLook,
   trimShot,
   updateShot,
 } from "../../../../actions";
@@ -26,6 +40,7 @@ type Props = {
   reel: ReelView;
   reelIndex: number;
   alternatives: Alt[];
+  styleLook: { name: string; grade: Grade; transition: Transition };
   renderJob: Job;
   editJob: Job;
   editError: string | null;
@@ -177,6 +192,8 @@ export default function ReelEditor(props: Props) {
           )}
         </div>
       </div>
+
+      <LookPanel reel={reel} styleLook={props.styleLook} busy={busy} run={run} />
 
       {/* Shots */}
       <div className="space-y-2">
@@ -693,6 +710,63 @@ function SoundPanel({ shot: s, busy, run, close }: { shot: ShotView; busy: boole
           Cancel
         </button>
       </div>
+    </div>
+  );
+}
+
+function LookPanel({
+  reel,
+  styleLook,
+  busy,
+  run,
+}: {
+  reel: ReelView;
+  styleLook: { name: string; grade: Grade; transition: Transition };
+  busy: boolean;
+  run: Run;
+}) {
+  const own = reel.settings.look ?? {};
+  const save = (grade: Grade | null, transition: Transition | null) =>
+    run(() => saveReelLook({ reelId: reel.id, grade, transition }));
+  const select = "rounded-lg border border-zinc-200 bg-white px-2 py-1.5 text-sm disabled:opacity-50";
+  return (
+    <div className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-2xl border border-zinc-200 bg-white px-5 py-4">
+      <span className="text-base font-semibold">Look</span>
+      <label className="flex items-center gap-2 text-sm">
+        <span className="text-zinc-500">Colour</span>
+        <select
+          className={select}
+          disabled={busy}
+          value={own.grade ?? ""}
+          onChange={(e) => save((e.target.value || null) as Grade | null, own.transition ?? null)}
+        >
+          <option value="">As the style ({GRADE_LABEL[styleLook.grade]})</option>
+          {GRADES.map((g) => (
+            <option key={g} value={g}>
+              {GRADE_LABEL[g]}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="flex items-center gap-2 text-sm">
+        <span className="text-zinc-500">Between shots</span>
+        <select
+          className={select}
+          disabled={busy}
+          value={own.transition ?? ""}
+          onChange={(e) => save(own.grade ?? null, (e.target.value || null) as Transition | null)}
+        >
+          <option value="">As the style ({TRANSITION_LABEL[styleLook.transition]})</option>
+          {TRANSITIONS.map((t) => (
+            <option key={t} value={t}>
+              {TRANSITION_LABEL[t]}
+            </option>
+          ))}
+        </select>
+      </label>
+      <span className="text-xs text-zinc-500">
+        Style: {styleLook.name}
+      </span>
     </div>
   );
 }

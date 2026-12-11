@@ -2,7 +2,18 @@
 
 import { useEffect, useRef, useState, useTransition } from "react";
 import { clearDraft, readDraft, writeDraft } from "@/lib/draft-storage";
-import type { StylePreset } from "@/lib/video/types";
+import {
+  GRADES,
+  GRADE_LABEL,
+  TEXT_STYLES,
+  TEXT_STYLE_LABEL,
+  TRANSITIONS,
+  TRANSITION_LABEL,
+  type Grade,
+  type StylePreset,
+  type TextStyle,
+  type Transition,
+} from "@/lib/video/types";
 import { saveStylePreset, setStylePresetActive } from "../actions";
 import { Toggle } from "../_components/ProjectForm";
 import { Card, Chip, Pill, inputCls, primaryBtn, secondaryBtn } from "../_components/ui";
@@ -15,9 +26,27 @@ type Draft = {
   avgShotS: number;
   exampleUrl: string;
   isTrend: boolean;
+  grade: Grade;
+  transition: Transition;
+  transitionS: number;
+  textStyle: TextStyle;
+  matchShots: boolean;
 };
 
-const EMPTY: Draft = { id: null, name: "", description: "", pace: "medium", avgShotS: 2.5, exampleUrl: "", isTrend: true };
+const EMPTY: Draft = {
+  id: null,
+  name: "",
+  description: "",
+  pace: "medium",
+  avgShotS: 2.5,
+  exampleUrl: "",
+  isTrend: true,
+  grade: "natural",
+  transition: "cut",
+  transitionS: 0.3,
+  textStyle: "bold_box",
+  matchShots: true,
+};
 const KEY = "video:style-preset";
 
 export default function StylesManager({ presets }: { presets: StylePreset[] }) {
@@ -28,7 +57,7 @@ export default function StylesManager({ presets }: { presets: StylePreset[] }) {
 
   useEffect(() => {
     const d = readDraft<Draft>(KEY);
-    if (d) setEditing(d);
+    if (d) setEditing({ ...EMPTY, ...d }); // older drafts lack the look fields
     hydrated.current = true;
   }, []);
 
@@ -47,6 +76,11 @@ export default function StylesManager({ presets }: { presets: StylePreset[] }) {
       avgShotS: Number(p.avg_shot_s),
       exampleUrl: p.example_url ?? "",
       isTrend: p.is_trend,
+      grade: p.grade ?? "natural",
+      transition: p.transition ?? "cut",
+      transitionS: Number(p.transition_s ?? 0.3),
+      textStyle: p.text_style ?? "bold_box",
+      matchShots: p.match_shots ?? true,
     });
 
   return (
@@ -85,6 +119,51 @@ export default function StylesManager({ presets }: { presets: StylePreset[] }) {
                 {p[0].toUpperCase() + p.slice(1)}
               </Chip>
             ))}
+          </div>
+          <div className="space-y-3 rounded-xl bg-zinc-50 p-4">
+            <div className="text-sm font-medium">Look</div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="w-20 text-sm text-zinc-500">Colour</span>
+              {GRADES.map((g) => (
+                <Chip key={g} active={editing.grade === g} onClick={() => setEditing({ ...editing, grade: g })}>
+                  {GRADE_LABEL[g]}
+                </Chip>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="w-20 text-sm text-zinc-500">Between shots</span>
+              {TRANSITIONS.map((t) => (
+                <Chip key={t} active={editing.transition === t} onClick={() => setEditing({ ...editing, transition: t })}>
+                  {TRANSITION_LABEL[t]}
+                </Chip>
+              ))}
+              {editing.transition !== "cut" && (
+                <label className="flex items-center gap-2 text-sm text-zinc-600">
+                  <input
+                    type="range"
+                    min={0.1}
+                    max={1}
+                    step={0.05}
+                    value={editing.transitionS}
+                    onChange={(e) => setEditing({ ...editing, transitionS: Number(e.target.value) })}
+                  />
+                  {editing.transitionS.toFixed(2)}s
+                </label>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="w-20 text-sm text-zinc-500">Text</span>
+              {TEXT_STYLES.map((t) => (
+                <Chip key={t} active={editing.textStyle === t} onClick={() => setEditing({ ...editing, textStyle: t })}>
+                  {TEXT_STYLE_LABEL[t]}
+                </Chip>
+              ))}
+            </div>
+            <Toggle
+              checked={editing.matchShots}
+              onChange={(v) => setEditing({ ...editing, matchShots: v })}
+              label="Even out colour and brightness between shots"
+            />
           </div>
           <input
             className={inputCls}
@@ -129,7 +208,8 @@ export default function StylesManager({ presets }: { presets: StylePreset[] }) {
               </div>
               <div className="mt-0.5 text-sm text-zinc-500">{p.description}</div>
               <div className="mt-1 text-xs text-zinc-400">
-                {p.pace} pace · ~{Number(p.avg_shot_s)}s shots
+                {p.pace} pace · ~{Number(p.avg_shot_s)}s shots · {GRADE_LABEL[p.grade] ?? p.grade} ·{" "}
+                {TRANSITION_LABEL[p.transition] ?? p.transition}
                 {p.example_url && (
                   <>
                     {" · "}

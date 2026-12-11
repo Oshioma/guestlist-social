@@ -9,10 +9,12 @@ Per shot:
   3. reframe to the reel's aspect around the subject (faces when a face
      model is available, otherwise saliency + motion), with a slow pan when
      the subject moves; never a blind centre crop
-  4. scale to 1080p, 30 fps, optional on-screen text, short audio fades so
-     cuts don't click
-Then all shots are joined (stream copy) and the audio is loudness-levelled
-for social (-14 LUFS).
+  4. scale to 1080p, 30 fps, the style's colour grade (after evening out
+     colour/exposure between shots), optional on-screen text, short audio
+     fades so cuts don't click
+Then all shots are joined (straight cuts: stream copy; crossfade or dip to
+black: one re-encode with xfade) and the audio is loudness-levelled for
+social (-14 LUFS).
 """
 
 from __future__ import annotations
@@ -23,10 +25,12 @@ import subprocess
 import tempfile
 import textwrap
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from . import look as looks
+from .look import Look
 from .media import MediaError, _ffmpeg_has_filter, _tonemap_chain
 
 SIZES = {"9:16": (1080, 1920), "1:1": (1080, 1080), "16:9": (1920, 1080)}
@@ -55,6 +59,7 @@ class Shot:
     audio: dict = field(default_factory=dict)     # keep, gain
     text: str | None = None
     text_pos: str = "top"    # top | bottom
+    tail_s: float = 0.0      # footage available after end_s (lets a crossfade keep the cut point)
 
     @property
     def duration(self) -> float:
@@ -221,7 +226,8 @@ def _font() -> str | None:
     return next((f for f in FONT_CANDIDATES if f and os.path.exists(f)), None)
 
 
-def text_filter(text: str, out_w: int, out_h: int, pos: str, workdir: str, name: str) -> str | None:
+def text_filter(text: str, out_w: int, out_h: int, pos: str, workdir: str, name: str,
+                style: str = "bold_box") -> str | None:
     font = _font()
     if not text.strip() or not font or not _ffmpeg_has_filter("drawtext"):
         return None
@@ -231,9 +237,14 @@ def text_filter(text: str, out_w: int, out_h: int, pos: str, workdir: str, name:
         fh.write("\n".join(textwrap.wrap(text.strip(), chars)[:3]))
     size = int(out_w * (0.068 if out_w < out_h else 0.045))
     y = "h*0.16" if pos == "top" else "h*0.70"
+    if style == "clean":
+        deco = f":shadowcolor=black@0.55:shadowx={max(2, size // 18)}:shadowy={max(2, size // 14)}"
+    elif style == "outline":
+        deco = f":borderw={max(2, size // 14)}:bordercolor=black@0.85"
+    else:
+        deco = f":box=1:boxcolor=black@0.45:boxborderw={size // 2}"
     return (f"drawtext=fontfile={font}:textfile={path}:expansion=none:fontsize={size}:fontcolor=white"
-            f":line_spacing={size // 4}:box=1:boxcolor=black@0.45:boxborderw={size // 2}"
-            f":x=(w-text_w)/2:y={y}:fix_bounds=1")
+            f":line_spacing={size // 4}{deco}:x=(w-text_w)/2:y={y}:fix_bounds=1")
 
 
 def _run(cmd: list[str], what: str) -> None:
@@ -245,30 +256,38 @@ def _run(cmd: list[str], what: str) -> None:
 # ── Render ─────────────────────────────────────────────────────────────────
 
 
-def render_shot(shot: Shot, aspect: str, out_path: str, workdir: str, idx: int) -> None:
-    out_w, out_h = SIZES[aspect]
-    dur = shot.duration
+def _cut(shot: Shot, workdir: str, idx: int) -> str:
+    """Cut (fast seek) + tone-map into a near-lossless intermediate."""
     raw = os.path.join(workdir, f"raw{idx}.mp4")
-    # 1. Cut (fast seek) + tone-map. Near-lossless intermediate.
     vf = (_tonemap_chain() if shot.is_hdr else "") + "format=yuv420p"
     _run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-ss", f"{shot.start_s:.3f}", "-i", shot.src,
-          "-t", f"{dur:.3f}", "-map", "0:v:0", "-map", "0:a:0?", "-vf", vf,
+          "-t", f"{shot.duration:.3f}", "-map", "0:v:0", "-map", "0:a:0?", "-vf", vf,
           "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-c:a", "pcm_s16le",
           "-ar", str(AUDIO_RATE), "-ac", "2", raw], "Cutting the shot")
+    return raw
 
-    # 2. Stabilisation analysis pass.
+
+def _finish(shot: Shot, raw: str, aspect: str, out_path: str, workdir: str, idx: int,
+            look: Look, match: list[str]) -> None:
+    out_w, out_h = SIZES[aspect]
+    dur = shot.duration
+
+    # Stabilisation analysis pass.
     trf = None
     if shot.enhance.get("stabilise") and _ffmpeg_has_filter("vidstabdetect"):
         trf = os.path.join(workdir, f"stab{idx}.trf")
         _run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", raw, "-vf",
               f"vidstabdetect=shakiness=6:accuracy=12:result={trf}", "-f", "null", "-"], "Stabilising")
 
-    # 3. Fixes → reframe → size/fps → text.
-    chain = enhance_filters(shot.enhance, trf)
+    # Match → fixes → reframe → size/fps → grade → text.
+    # colorchannelmixer works in RGB; vid.stab and x264 need planar YUV back.
+    chain = [*match, "format=yuv420p"] if match else []
+    chain += enhance_filters(shot.enhance, trf)
     chain.append(crop_filter(shot.src_w, shot.src_h, out_w, out_h, shot.crop, dur))
     chain.append(f"fps={FPS}")
+    chain.extend(looks.grade_filters(look.grade))
     if shot.text:
-        tf = text_filter(shot.text, out_w, out_h, shot.text_pos, workdir, f"text{idx}")
+        tf = text_filter(shot.text, out_w, out_h, shot.text_pos, workdir, f"text{idx}", look.text_style)
         if tf:
             chain.append(tf)
     chain.append("format=yuv420p")
@@ -292,36 +311,96 @@ def render_shot(shot: Shot, aspect: str, out_path: str, workdir: str, idx: int) 
     os.remove(raw)
 
 
+def render_shot(shot: Shot, aspect: str, out_path: str, workdir: str, idx: int,
+                look: Look | None = None, match: list[str] | None = None) -> None:
+    raw = _cut(shot, workdir, idx)
+    _finish(shot, raw, aspect, out_path, workdir, idx, look or Look(), match or [])
+
+
 def _has_audio_stream(path: str) -> bool:
     out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
                           "-of", "csv=p=0", path], capture_output=True, text=True, check=False).stdout
     return bool(out.strip())
 
 
+def _with_handles(shots: list[Shot], look: Look) -> tuple[list[Shot], float]:
+    """For crossfades/dips each join overlaps two shots. Borrow that overlap
+    from footage just after each cut (when the file has it) so the reel keeps
+    its length and every shot still reaches its chosen end point."""
+    if look.transition == "cut" or len(shots) < 2:
+        return shots, 0.0
+    t = min(look.transition_s, 0.45 * min(s.duration for s in shots))
+    out = []
+    for i, s in enumerate(shots):
+        ext = min(t, max(0.0, s.tail_s)) if i < len(shots) - 1 else 0.0
+        out.append(replace(s, end_s=s.end_s + ext) if ext > 0 else s)
+    return out, t
+
+
+def _join(parts: list[str], durations: list[float], look: Look, t: float, out_path: str, workdir: str) -> None:
+    if look.transition == "cut" or len(parts) < 2 or t <= 0 or not _ffmpeg_has_filter("xfade"):
+        listing = os.path.join(workdir, "list.txt")
+        with open(listing, "w") as fh:
+            fh.writelines(f"file '{p}'\n" for p in parts)
+        _run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", listing,
+              "-c", "copy", out_path], "Joining shots")
+        return
+    kind = "fadeblack" if look.transition == "dip" else "fade"
+    inputs: list[str] = []
+    for p in parts:
+        inputs += ["-i", p]
+    graph, v, a, offset = [], "[0:v]", "[0:a]", 0.0
+    for i in range(1, len(parts)):
+        offset += durations[i - 1] - t
+        vo, ao = f"[v{i}]", f"[a{i}]"
+        graph.append(f"{v}[{i}:v]xfade=transition={kind}:duration={t:.3f}:offset={offset:.3f}{vo}")
+        graph.append(f"{a}[{i}:a]acrossfade=d={t:.3f}:c1=tri:c2=tri{ao}")
+        v, a = vo, ao
+    _run(["ffmpeg", "-nostdin", "-y", "-v", "error", *inputs, "-filter_complex", ";".join(graph),
+          "-map", v, "-map", a, "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-profile:v", "high",
+          "-pix_fmt", "yuv420p", "-r", str(FPS), "-c:a", "aac", "-b:a", "192k", "-ar", str(AUDIO_RATE),
+          "-ac", "2", out_path], "Joining shots")
+
+
 def render_reel(shots: list[Shot], aspect: str, out_path: str,
-                on_progress: Callable[[float, str], None] | None = None) -> float:
+                on_progress: Callable[[float, str], None] | None = None,
+                look: Look | None = None) -> float:
     """Render all shots and join them. Returns the duration in seconds."""
     if not shots:
         raise MediaError("This reel has no shots. Add some to the plan first.")
     if aspect not in SIZES:
         raise MediaError(f"Unknown format {aspect}.")
+    look = look or Look()
+    shots, t = _with_handles(shots, look)
+    steps = 2 * len(shots) + 1
     workdir = tempfile.mkdtemp(prefix="reel-")
     try:
-        parts = []
+        raws = []
         for i, s in enumerate(shots):
             if on_progress:
-                on_progress(i / (len(shots) + 1), f"Making shot {i + 1} of {len(shots)}")
+                on_progress(i / steps, f"Cutting shot {i + 1} of {len(shots)}")
+            raws.append(_cut(s, workdir, i))
+
+        if look.match_shots and len(shots) > 1:
+            if on_progress:
+                on_progress(len(shots) / steps, "Matching colour between shots")
+            stats = [looks.measure(r, s.duration) for r, s in zip(raws, shots, strict=True)]
+            matches = looks.match_filters(stats, [bool(s.enhance.get("brighten")) for s in shots])
+        else:
+            matches = [[] for _ in shots]
+
+        parts, durations = [], []
+        for i, s in enumerate(shots):
+            if on_progress:
+                on_progress((len(shots) + i) / steps, f"Making shot {i + 1} of {len(shots)}")
             part = os.path.join(workdir, f"shot{i:03d}.mp4")
-            render_shot(s, aspect, part, workdir, i)
+            _finish(s, raws[i], aspect, part, workdir, i, look, matches[i])
             parts.append(part)
+            durations.append(_duration(part) or s.duration)
         if on_progress:
-            on_progress(len(shots) / (len(shots) + 1), "Joining shots and levelling sound")
-        listing = os.path.join(workdir, "list.txt")
-        with open(listing, "w") as fh:
-            fh.writelines(f"file '{p}'\n" for p in parts)
+            on_progress((steps - 1) / steps, "Joining shots and levelling sound")
         joined = os.path.join(workdir, "joined.mp4")
-        _run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", listing,
-              "-c", "copy", joined], "Joining shots")
+        _join(parts, durations, look, t, joined, workdir)
         _run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", joined, "-c:v", "copy",
               "-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "192k", "-ar", str(AUDIO_RATE),
               "-movflags", "+faststart", out_path], "Levelling sound")

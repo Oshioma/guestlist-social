@@ -9,8 +9,11 @@ import { pokeVideoWorker } from "@/lib/video/worker";
 import {
   ASPECTS,
   DERIVED_BUCKET,
+  GRADES,
   ORIGINALS_BUCKET,
   RETENTION_DAYS,
+  TEXT_STYLES,
+  TRANSITIONS,
   VIDEO_EXTENSIONS,
   VIDEO_MAX_BYTES,
 } from "@/lib/video/types";
@@ -412,6 +415,11 @@ const PresetInput = z.object({
     .refine((v) => v === "" || /^https:\/\//i.test(v), "Example link must start with https://")
     .default(""),
   isTrend: z.boolean(),
+  grade: z.enum(GRADES).default("natural"),
+  transition: z.enum(TRANSITIONS).default("cut"),
+  transitionS: z.number().min(0.1).max(1).default(0.3),
+  textStyle: z.enum(TEXT_STYLES).default("bold_box"),
+  matchShots: z.boolean().default(true),
 });
 
 export async function saveStylePreset(input: z.input<typeof PresetInput>): Promise<Result> {
@@ -426,6 +434,11 @@ export async function saveStylePreset(input: z.input<typeof PresetInput>): Promi
     avg_shot_s: p.avgShotS,
     example_url: p.exampleUrl || null,
     is_trend: p.isTrend,
+    grade: p.grade,
+    transition: p.transition,
+    transition_s: p.transitionS,
+    text_style: p.textStyle,
+    match_shots: p.matchShots,
   };
   const supabase = await createClient();
   const { error } = p.id
@@ -595,6 +608,45 @@ export async function saveReelText(input: z.input<typeof ReelTextInput>): Promis
     });
     await reelChanged(reelId, reel.project_id);
   }
+  return { ok: true };
+}
+
+const ReelLookInput = z.object({
+  reelId: z.string().uuid(),
+  // null = follow the project's style
+  grade: z.enum(GRADES).nullable(),
+  transition: z.enum(TRANSITIONS).nullable(),
+});
+
+// Override the style's colour grade / transitions for one reel.
+export async function saveReelLook(input: z.input<typeof ReelLookInput>): Promise<Result> {
+  await staff();
+  const parsed = ReelLookInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the look" };
+  const { reelId, grade, transition } = parsed.data;
+  const supabase = await createClient();
+  const { data: reel } = await supabase
+    .from("video_reels")
+    .select("id, project_id, status, settings")
+    .eq("id", reelId)
+    .maybeSingle();
+  if (!reel) return { ok: false, error: "Reel not found" };
+  if (reel.status === "queued" || reel.status === "rendering") {
+    return { ok: false, error: "Wait for this reel to finish being made, then change the look." };
+  }
+  const before = (reel.settings ?? {}) as Record<string, unknown>;
+  const prev = (before.look ?? {}) as { grade?: string; transition?: string };
+  const look: Record<string, string> = {};
+  if (grade) look.grade = grade;
+  if (transition) look.transition = transition;
+  if ((prev.grade ?? null) === (grade ?? null) && (prev.transition ?? null) === (transition ?? null)) {
+    return { ok: true };
+  }
+  const settings = { ...before, look };
+  const { error } = await supabase.from("video_reels").update({ settings }).eq("id", reelId);
+  if (error) return { ok: false, error: error.message };
+  await logFeedback({ project_id: reel.project_id, reel_id: reelId, action: "look_changed", detail: look });
+  await reelChanged(reelId, reel.project_id);
   return { ok: true };
 }
 
