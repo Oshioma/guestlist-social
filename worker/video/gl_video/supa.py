@@ -8,6 +8,12 @@ from urllib.parse import quote
 
 import requests
 
+# Tables whose primary key isn't an `id` column (ordering by a missing
+# column makes PostgREST answer 400).
+ORDER_KEY = {
+    "video_segment_matches": "project_id,segment_id",
+}
+
 
 class Supa:
     def __init__(self, url: str | None = None, key: str | None = None):
@@ -65,12 +71,14 @@ class Supa:
 
     # ── Bulk helpers ──
     def select_many(self, table: str, params: dict, columns: str = "*", page: int = 1000) -> list[dict]:
-        """All matching rows, paged (PostgREST caps responses at max-rows)."""
+        """All matching rows, paged (PostgREST caps responses at max-rows).
+        Paging needs a stable order: the table's key, unless one is given."""
         rows: list[dict] = []
         offset = 0
         while True:
             q = dict(params)
-            q.update({"select": columns, "limit": str(page), "offset": str(offset), "order": q.get("order", "id")})
+            q.update({"select": columns, "limit": str(page), "offset": str(offset),
+                      "order": q.get("order", ORDER_KEY.get(table, "id"))})
             r = self.s.get(f"{self.url}/rest/v1/{table}", params=q, timeout=60)
             r.raise_for_status()
             batch = r.json()
