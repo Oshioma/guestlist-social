@@ -118,16 +118,29 @@ env vars → connect GitHub↔Vercel → deploy → verify → (domain) → (ema
 * States: pending, awaiting_authorisation, awaiting_approval, queued, running,
   retrying, awaiting_external_verification, failed, partially_complete,
   completed, cancelled.
-* Execution: each step enqueues a `magic_jobs` row (unique `idempotency_key`).
-  A Supabase pg_cron job calls `/api/magic/cron/tick` every minute. The tick
-  claims jobs with `FOR UPDATE SKIP LOCKED`, runs each with a per-step timeout
-  well under the function limit, and reschedules. No long-running HTTP request.
-* Idempotency: before creating anything the step **reconciles** (looks for an
-  existing resource recorded in `magic_provider_resources`, or at the provider by
-  deterministic name). Provider ids are persisted immediately after creation.
-* Retries: exponential backoff with full jitter (`backoffMs`), per-step
-  `max_attempts`. `ProviderError.kind` decides retry vs. ask the customer.
-* Steps flagged `requiresApproval` create a `magic_approvals` row and pause.
+* Execution: each step is a `magic_jobs` row; at most one queued/running job
+  per workflow (unique index). A Supabase pg_cron job (`magic-workflow-tick`)
+  calls `/api/magic/cron/tick` every minute via `call_app_cron`; the tick runs
+  for up to ~50 s, claiming one job at a time with `magic_claim_jobs`
+  (`FOR UPDATE SKIP LOCKED`, stale locks re-queued after 5 minutes). Server
+  actions, MCP tools and OAuth callbacks also "kick" the queue with `after()`
+  so the next step usually starts immediately. No long-running HTTP request.
+* Step outcomes (`lib/magic/workflow/logic.ts`): completed, skipped (optionally
+  `notAvailableYet` → workflow ends `partially_complete`), waiting
+  (authorisation / approval / external verification, rechecked on a schedule
+  and bounded by a maximum wait), or an error.
+* Errors: `classifyFailure` sends validation, permission, quota and not-found
+  problems to the person (setup stops, project → attention, Resume restarts the
+  step afresh); everything else retries with exponential backoff + full jitter
+  up to the step's `max_attempts`.
+* Identity: the engine acts as `via: "system"` for the workflow's `created_by`
+  (the person who started or last resumed it), re-checked as owner/admin before
+  every step.
+* Idempotency: runners call the Stage 3–5 services, which reconcile before
+  creating (resources recorded in `magic_provider_resources`, deterministic
+  names, adopt-after-crash). Cancelling mid-step discards the step's outcome.
+* `create_database` asks for an approval and waits; the approval page's
+  "Approve" runs the creation and kicks the queue.
 
 ## 7. MCP server (Stage 2)
 

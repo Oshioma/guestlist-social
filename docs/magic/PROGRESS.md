@@ -159,7 +159,7 @@ Magic).
 3. `/magic/connect` → Connect Vercel → project → Infrastructure → Put it on Vercel.
    If asked, install Vercel's GitHub app on the repository owner and press it again.
 
-## Stage 5: Supabase + approvals (this PR)
+## Stage 5: Supabase + approvals (PR #448, merged)
 
 | Item | Status | Notes |
 |---|---|---|
@@ -207,4 +207,34 @@ sends. Projects are created without a region, so Supabase picks its default;
 3. `/magic/connect` → Connect Supabase → choose the organization → project → Database → Set up a database →
    review the cost and approve.
 
-## Next: Stage 6 (Workflow engine)
+## Stage 6: Workflow engine (this PR)
+
+| Item | Status | Notes |
+|---|---|---|
+| Schema (`20261211_magic_workflow.sql`): one live setup per website (a partially complete one no longer blocks a new one), one queued/running job per workflow, steps remember when they started waiting and which approval they're waiting on | 🧪 | Applies + replays; `workflow_rls.sql` |
+| Job claiming `magic_claim_jobs`: due jobs only, `FOR UPDATE SKIP LOCKED`, locks older than 5 minutes re-queued, service role only | 🧪 | `workflow_rls.sql`: second worker gets nothing; stale lock recovered; browsers can't call it |
+| Supabase pg_cron `magic-workflow-tick` (every minute) → `/api/magic/cron/tick` through the existing `call_app_cron` | 🧪 | Route needs `Authorization: Bearer CRON_SECRET` (constant-time compare, fails closed if unset; no `x-vercel-cron` shortcut). Does nothing until `cron_runtime_config` has `app_url` + `cron_secret` |
+| Inline "kicks": after an approval, an OAuth connection, Start/Resume, the queued step runs straight away (`after()`), so people aren't waiting for the next minute | 🧪 | The cron is the safety net |
+| Engine: start / resume / cancel / status; steps complete, skip, wait or fail; provider outages retried with backoff + jitter, problems the person must fix stop the setup with a plain message; overlong waits stop; cancel mid-step records nothing more; crashed jobs re-queued | 🧪 | Engine e2e (10 checks) with injected step runners against local Postgres |
+| The engine acts for the person who started (or last resumed) the setup, only while they're still owner/admin | 🧪 | Role downgraded → no step runs, setup stops, Resume by an owner continues |
+| Real step runners: repo → starter → database (asks for approval, waits) → migrations → Vercel project → env → Git link → deploy → live check → sign-up check → security → project notes | 🧪 (services) | Each runner calls the Stage 3–5 services, which have their own e2e; the live-site check only fetches `https://*.vercel.app` or the site's own domain. Domain and email steps are honestly *skipped (comes in Stage 7)* → setup ends "partially complete" when the plan needs them |
+| Website page: live setup progress (Start, Resume, Check again, Stop) | 🧪 | Type-checked and built; polls every 4 s while running, 15 s while waiting. No form fields |
+| MCP (live stage 6): `magic_execute_setup` (write), `magic_get_setup_status`, `magic_resume_setup`, `magic_verify_infrastructure`; "Run Magic" now continues into the setup | 🧪 | `magic_apply_migration` removed: database changes go through `magic_plan_migration` → approval |
+| Full "Run Magic" against real GitHub + Vercel + Supabase accounts | ⏳ | Needs the Stage 3–5 apps registered and the cron configured |
+
+### Verification run (Stage 6)
+
+* `npx tsc --noEmit`: clean · `npm run build`: success · tick route returns 401 without the secret
+* `npm run test:magic`: 79/79 · `npm run test:magic:db`: 6 SQL suites pass
+* Service e2e (not committed): workflow engine 10/10; GitHub 11/11, Vercel 14/14, Supabase 13/13 re-run
+
+### To activate Stage 6
+
+1. Merge: the "Apply DB migrations" workflow applies `20261211_magic_workflow.sql` and schedules `magic-workflow-tick`.
+2. Make sure `CRON_SECRET` is set in Vercel (Production) and that `cron_runtime_config` has `app_url`
+   (`https://guestlistsocial.com`) and the same `cron_secret` (both already used by the existing crons).
+3. On a website with answered questions → **Start setup**. Or in Claude: "Run Magic".
+
+Note (not changed here): the older, non-Magic cron routes still accept a spoofable `x-vercel-cron` header.
+
+## Next: Stage 7 (Domains + email)
