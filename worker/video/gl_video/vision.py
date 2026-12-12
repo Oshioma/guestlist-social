@@ -15,12 +15,15 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import time
 from dataclasses import dataclass
 from typing import Protocol
 
 import requests
+
+log = logging.getLogger("gl_video")
 
 GENERIC_CATEGORIES = [
     "Food & dishes", "Drinks", "Preparation & cooking", "Ingredients & produce",
@@ -122,14 +125,34 @@ def _to_desc(d: dict) -> Description:
     )
 
 
+class _ModelGone(Exception):
+    """Gemini answered 404: this model name isn't available (any more)."""
+
+
+def _google_message(r) -> str:
+    try:
+        return str(r.json().get("error", {}).get("message") or r.text)[:300]
+    except ValueError:
+        return str(r.text)[:300]
+
+
 def _fmt(t: float) -> str:
     return f"{int(t // 60)}:{t % 60:04.1f}"
+
+
+# Tried in order. Google retires model names (often first for new accounts),
+# so a 404 "model not found" moves on to the next one instead of failing the
+# analysis. GEMINI_MODEL (Modal secret), when set, is tried first.
+DEFAULT_MODELS = ("gemini-3.5-flash", "gemini-3.5-flash-lite")
 
 
 class GeminiVision:
     def __init__(self, api_key: str | None = None, model: str | None = None, session: requests.Session | None = None):
         self.key = api_key or os.environ["GEMINI_API_KEY"]
-        self.model = model or os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+        first = model or os.environ.get("GEMINI_MODEL", "").strip()
+        self.models = [first] if first else []
+        self.models += [m for m in DEFAULT_MODELS if m not in self.models]
+        self.model = self.models[0]
         self.s = session or requests.Session()
         self.usage = {"requests": 0, "input_tokens": 0, "output_tokens": 0}
 
@@ -138,19 +161,34 @@ class GeminiVision:
         return pillars + [c for c in GENERIC_CATEGORIES if c not in pillars]
 
     def _call(self, parts: list[dict], schema: dict) -> list | dict:
+        while True:
+            try:
+                return self._call_model(parts, schema)
+            except _ModelGone as gone:
+                i = self.models.index(self.model)
+                if i + 1 >= len(self.models):
+                    raise RuntimeError(
+                        f"Gemini doesn't offer any of these models to this account: {', '.join(self.models)}. "
+                        "Set GEMINI_MODEL in the guestlist-video Modal secret to a current model name. "
+                        f"Google said: {gone}") from None
+                log.warning("Gemini model %s unavailable, trying %s", self.model, self.models[i + 1])
+                self.model = self.models[i + 1]
+
+    def _call_model(self, parts: list[dict], schema: dict) -> list | dict:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
+        config: dict = {"responseMimeType": "application/json", "responseSchema": schema}
+        if self.model.startswith(("gemini-1", "gemini-2")):
+            config["temperature"] = 0.2   # Gemini 3+ is tuned for its default temperature
         body = {
             "systemInstruction": {"parts": [{"text": SYSTEM}]},
             "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {
-                "responseMimeType": "application/json",
-                "responseSchema": schema,
-                "temperature": 0.2,
-            },
+            "generationConfig": config,
         }
         last_err: Exception | None = None
         for attempt in range(4):
             r = self.s.post(url, json=body, headers={"x-goog-api-key": self.key}, timeout=180)
+            if r.status_code == 404:
+                raise _ModelGone(_google_message(r))
             if r.status_code in (429, 500, 502, 503, 504):
                 last_err = RuntimeError(f"Gemini {r.status_code}: {r.text[:300]}")
                 time.sleep(min(30, 2 ** attempt * 2))

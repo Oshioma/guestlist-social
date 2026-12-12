@@ -84,8 +84,9 @@ same values; these give instant start-up instead of waiting up to a minute.
 In Supabase → Storage → Settings, raise the **global upload limit to at least
 10 GB**. Bucket limits can't exceed it.
 
-Optional overrides (secret or env): `GEMINI_MODEL` (default
-`gemini-2.5-flash`), `VIDEO_CLAUDE_MODEL` (default `claude-opus-5-5`),
+Optional overrides (secret or env): `GEMINI_MODEL` (tried first;
+without it `gemini-3.5-flash`, then `gemini-3.5-flash-lite` if Google has retired the first for this
+account), `VIDEO_CLAUDE_MODEL` (default `claude-opus-5-5`),
 `VIDEO_CLAUDE_EFFORT` (default `low`, for scoring), `VIDEO_CLAUDE_PLAN_EFFORT`
 (default `medium`, for planning), and `VIDEO_MAX_DESCRIBE_PER_FILE`
 (default 400 moments per file).
