@@ -9,7 +9,7 @@ import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { credentialAad, decryptSecret, encryptSecret } from "../crypto";
 
-export type CredentialKind = "access_token" | "refresh_token" | "db_password";
+export type CredentialKind = "access_token" | "refresh_token" | "db_password" | "api_key";
 
 const scopeLabel = (connectionId: string, projectId?: string | null) => (projectId ? `${connectionId}:${projectId}` : connectionId);
 

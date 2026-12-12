@@ -60,6 +60,7 @@ import {
   type Availability,
   type DomainsOverview,
 } from "@/lib/magic/server/domains";
+import { checkEmail, configureEmail, disconnectResend, removeEmail, sendTestEmail, type EmailView } from "@/lib/magic/server/email";
 import { approveAndRun } from "@/lib/magic/server/approval-run";
 import { cancelSetup, getSetupStatus, nudgeSetup, resumeSetup, runDueJobs, startSetup, type SetupView } from "@/lib/magic/workflow/engine";
 import { detectDnsProvider, type DnsDetection } from "@/lib/magic/dns/detect";
@@ -638,5 +639,71 @@ export async function requestDomainPurchaseAction(projectId: string, input: { do
     const { approval } = await requestDomainPurchase(actor, projectId, { domain: input.domain, autoRenew: input.autoRenew !== false, contact: input.contact });
     revalidatePath("/magic", "layout");
     return { approvalId: approval.id };
+  });
+}
+
+// ── Stage 7b: email (Resend) ────────────────────────────────────────────────
+
+export async function disconnectResendAction(formData: FormData): Promise<void> {
+  const ctx = await getMagicContextForAction();
+  if (!ctx) redirect("/magic/sign-in?next=/magic/connect");
+  const connectionId = String(formData.get("connectionId") ?? "");
+  if (ctx.canWrite && isUuid(connectionId)) await disconnectResend(ctx.accountId, ctx.user.id, connectionId);
+  revalidatePath("/magic/connect");
+  redirect("/magic/connect?resend=disconnected");
+}
+
+const emailSetupInput = z.object({
+  domain: z.string().trim().min(3).max(300),
+  fromLocal: z.string().trim().max(64).optional(),
+  fromName: z.string().trim().max(80).optional(),
+  region: z.enum(["us-east-1", "eu-west-1", "sa-east-1", "ap-northeast-1"]).optional(),
+});
+
+export async function configureEmailAction(projectId: string, input: { domain: string; fromLocal?: string; fromName?: string; region?: string }): Promise<Result<EmailView>> {
+  const parsed = emailSetupInput.safeParse(input);
+  if (!isUuid(projectId) || !parsed.success) return { ok: false, error: "Enter the domain to send email from, e.g. mybakery.com" };
+  return withActor(async (actor, ctx) => {
+    if (!(await checkRateLimits([{ key: `magic-email-setup:${ctx.accountId}`, limit: 15, windowSeconds: 3600 }]))) {
+      throw new MagicError("limit_reached", "Too many email changes in the last hour. Please wait a little.");
+    }
+    const view = await configureEmail(actor, projectId, parsed.data);
+    kickAfter(ctx.accountId, projectId);
+    revalidatePath(`/magic/projects/${projectId}`, "layout");
+    return view;
+  });
+}
+
+export async function checkEmailAction(projectId: string): Promise<Result<EmailView>> {
+  if (!isUuid(projectId)) return { ok: false, error: "Website not found." };
+  return withActor(async (actor, ctx) => {
+    if (!(await checkRateLimits([{ key: `magic-email-check:${ctx.user.id}`, limit: 40, windowSeconds: 600 }]))) {
+      throw new MagicError("limit_reached", "Please wait a minute before checking again.");
+    }
+    const view = await checkEmail(actor, projectId);
+    if (view.complete) kickAfter(ctx.accountId, projectId);
+    revalidatePath(`/magic/projects/${projectId}`, "layout");
+    return view;
+  });
+}
+
+export async function sendTestEmailAction(projectId: string): Promise<Result<EmailView>> {
+  if (!isUuid(projectId)) return { ok: false, error: "Website not found." };
+  return withActor(async (actor, ctx) => {
+    if (!(await checkRateLimits([{ key: `magic-email-test:${ctx.accountId}`, limit: 5, windowSeconds: 3600 }]))) {
+      throw new MagicError("limit_reached", "That's a lot of test emails. Please wait a while before sending another.");
+    }
+    const view = await sendTestEmail(actor, projectId);
+    revalidatePath(`/magic/projects/${projectId}`, "layout");
+    return view;
+  });
+}
+
+export async function removeEmailAction(projectId: string): Promise<Result<EmailView>> {
+  if (!isUuid(projectId)) return { ok: false, error: "Website not found." };
+  return withActor(async (actor) => {
+    const view = await removeEmail(actor, projectId);
+    revalidatePath(`/magic/projects/${projectId}`, "layout");
+    return view;
   });
 }

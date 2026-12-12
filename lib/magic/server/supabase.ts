@@ -1046,3 +1046,51 @@ export async function databaseClientConfig(actor: Actor, projectId: string): Pro
   if (!key) return null;
   return { url: apiUrlFor(row.external_id), publishableKey: key, authUrlsDone: stepsOf(row).auth_urls?.status === "done" };
 }
+
+// ── Sign-in emails through Resend (Stage 7b) ────────────────────────────────
+
+export const RESEND_SMTP_HOST = "smtp.resend.com";
+
+export type SmtpResult = { status: "done" | "skipped" | "no_database"; message: string };
+
+/**
+ * Point the database's sign-in emails (confirmations, password resets) at
+ * Resend's SMTP server. Never replaces an SMTP server someone else set up:
+ * if the project already uses a different host, it is left alone.
+ *
+ * Verified against supabase.com/docs (2026-12-12): PATCH
+ * /v1/projects/{ref}/config/auth takes smtp_admin_email, smtp_host,
+ * smtp_port (string), smtp_user, smtp_pass, smtp_sender_name. Resend's SMTP
+ * login is host smtp.resend.com, port 465, user "resend", password = an API key.
+ */
+export async function configureAuthSmtp(
+  actor: Actor,
+  projectId: string,
+  args: { apiKey: string; fromAddress: string; fromName: string | null }
+): Promise<SmtpResult> {
+  await getProject(actor, projectId);
+  const row = await dbResource(actor, projectId);
+  if (!row || row.status !== "active" || !REF_RE.test(row.external_id)) return { status: "no_database", message: "This website has no database, so there are no sign-in emails to set up." };
+  const { token } = await supabaseAccessToken(actor.accountId, row.connection_id);
+  const ref = row.external_id;
+  try {
+    const { data } = await supabaseRequest<{ smtp_host?: string | null }>(token, "GET", `/v1/projects/${ref}/config/auth`);
+    const current = (data?.smtp_host ?? "").trim().toLowerCase();
+    if (current && current !== RESEND_SMTP_HOST) {
+      return { status: "skipped", message: `The database already sends sign-in emails through ${current.slice(0, 80)}. Magic left it as it is.` };
+    }
+    await supabaseRequest(token, "PATCH", `/v1/projects/${ref}/config/auth`, {
+      body: {
+        smtp_admin_email: args.fromAddress,
+        smtp_host: RESEND_SMTP_HOST,
+        smtp_port: "465",
+        smtp_user: "resend",
+        smtp_pass: args.apiKey,
+        smtp_sender_name: args.fromName ?? undefined,
+      },
+    });
+  } catch (e) {
+    toMagicError(e, "Couldn't update the database's sign-in email settings.");
+  }
+  return { status: "done", message: "Sign-in emails (confirmations and password resets) now go through Resend." };
+}

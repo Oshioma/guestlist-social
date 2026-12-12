@@ -57,13 +57,16 @@ const REQUIREMENTS: Record<MagicProviderId, Requirement> = {
     implemented: true,
   },
   resend: {
-    env: ["MAGIC_RESEND_OAUTH_CLIENT_ID"],
+    // No env needed: by default Magic serves its own Client ID Metadata
+    // Document (/api/magic/oauth/clients/resend.json) and uses its URL as the
+    // client_id. Optionally pre-register instead (MAGIC_RESEND_OAUTH_CLIENT_ID
+    // + MAGIC_RESEND_OAUTH_CLIENT_SECRET); MAGIC_RESEND_DISABLED=1 switches it off.
+    env: [],
     steps: [
-      "Register Magic Setup as an OAuth client with Resend (dynamic registration or a client metadata document).",
-      "Redirect URI: https://guestlistsocial.com/api/magic/oauth/resend/callback; request the full_access scope (needed for domains and API keys).",
-      "Copy the client ID into Vercel env.",
+      "Nothing to register: Magic identifies itself to Resend with https://guestlistsocial.com/api/magic/oauth/clients/resend.json (a public client metadata document).",
+      "Optional: register a confidential client instead with POST https://api.resend.com/oauth/register (redirect URI https://guestlistsocial.com/api/magic/oauth/resend/callback, scope full_access, token_endpoint_auth_method client_secret_basic) and set MAGIC_RESEND_OAUTH_CLIENT_ID and MAGIC_RESEND_OAUTH_CLIENT_SECRET in Vercel.",
     ],
-    implemented: false,
+    implemented: true,
   },
   stripe: {
     env: ["MAGIC_STRIPE_CONNECT_CLIENT_ID"],
@@ -77,6 +80,8 @@ export function providerActivation(id: MagicProviderId): ProviderActivation {
   const missingEnv = req.env.filter((name) => !process.env[name]);
   const status = !req.implemented
     ? "not_implemented"
+    : id === "resend" && process.env.MAGIC_RESEND_DISABLED === "1"
+      ? "awaiting_app_registration"
     : missingEnv.length > 0
       ? "awaiting_app_registration"
       : "available";
