@@ -67,6 +67,8 @@ modal secret create guestlist-video \
 cd worker/video && modal deploy modal_app.py
 ```
 
+**No local machine?** GitHub can deploy instead: the `Deploy video worker` workflow runs `modal deploy` on every merge that changes `worker/video/`, and on demand from the Actions tab. Add `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` (Modal → Settings → API Tokens) as repository secrets, and create the `guestlist-video` secret in Modal's dashboard (Secrets → Create new secret → Custom) instead of with the CLI.
+
 Then, in the Supabase SQL editor (use the `dispatch` URL `modal deploy` prints):
 
 ```sql

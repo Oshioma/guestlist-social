@@ -1,0 +1,59 @@
+name: Deploy video worker
+
+# Deploys the AI video worker (worker/video) to Modal whenever a merge to main
+# changes it. Also runnable on demand (Actions tab -> "Run workflow"), e.g. for
+# the first deploy.
+#
+# Needs two repository secrets (Settings -> Secrets and variables -> Actions),
+# from Modal -> Settings -> API Tokens -> New token:
+#   MODAL_TOKEN_ID      (starts with ak-)
+#   MODAL_TOKEN_SECRET  (starts with as-)
+# The worker's own keys (Supabase, Gemini, Anthropic, VIDEO_WORKER_SECRET) live
+# in the Modal secret "guestlist-video", created in Modal's dashboard, never here.
+# Until the tokens are added this workflow skips the deploy instead of failing.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "worker/video/**"
+      - ".github/workflows/video-worker-deploy.yml"
+  workflow_dispatch:
+
+# Never let two deploys overlap; a newer merge waits for the running one.
+concurrency:
+  group: video-worker-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+    steps:
+      - name: Check Modal tokens
+        id: tokens
+        run: |
+          if [ -z "$MODAL_TOKEN_ID" ] || [ -z "$MODAL_TOKEN_SECRET" ]; then
+            echo "::warning::MODAL_TOKEN_ID / MODAL_TOKEN_SECRET aren't set, so the video worker wasn't deployed."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.tokens.outputs.ok == 'true'
+
+      - uses: actions/setup-python@v5
+        if: steps.tokens.outputs.ok == 'true'
+        with:
+          python-version: "3.12"
+
+      - name: Install the Modal CLI
+        if: steps.tokens.outputs.ok == 'true'
+        run: pip install modal "fastapi[standard]"
+
+      - name: Deploy
+        if: steps.tokens.outputs.ok == 'true'
+        working-directory: worker/video
+        run: modal deploy modal_app.py
