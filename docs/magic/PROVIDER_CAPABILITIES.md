@@ -97,14 +97,14 @@ boundary (`lib/magic/dns/types.ts`) allows it to be added later.
 
 | Feature | Class | Notes |
 |---|---|---|
-| Connect account | Auto after auth | OAuth 2.1 + PKCE, DCR or CIMD. Access tokens last 15 min; refresh tokens last 60 days and rotate. Request `full_access` (Domains/API keys likely need it, UNVERIFIED). |
+| Connect account | Auto after auth | **Built (7b).** OAuth 2.1 + PKCE via Magic's own CIMD (`/api/magic/oauth/clients/resend.json`), or a pre-registered client. Access tokens last 15 min; refresh tokens last 60 days and rotate. `full_access` is required for everything except sending (verified 2026-12-12). |
 | Register sending domain | Auto after auth | `POST /domains`. Free plan: 3 domains. |
 | Retrieve DNS records | Auto after auth | From the domain object. |
 | Add records (workflow C) | Auto after auth | Via Vercel DNS. Workflow B → Manual. |
 | Verify SPF/DKIM | Auto after auth | `POST /domains/{id}/verify` + poll. |
-| DMARC | Manual / recommended | Magic recommends `p=none` to start and creates it on Vercel DNS with approval. |
-| Create sending-only API key | Auto after auth | `POST /api-keys` (`sending_access`). Store encrypted; push to Vercel env. |
-| Supabase custom SMTP | Auto after auth | Via the Supabase auth config. |
+| DMARC | Recommended | Magic recommends `p=none` and adds it on Vercel DNS only when the domain has no DMARC (additive, so no approval). Elsewhere it's shown as a recommended record. |
+| Create sending-only API key | Auto after auth | `POST /api-keys` (`permission: sending_access`, `domain_id`: verified). Stored encrypted; pushed to Vercel env as sensitive. |
+| Supabase custom SMTP | Auto after auth | `PATCH /v1/projects/{ref}/config/auth` with `smtp_host` smtp.resend.com, `smtp_port` "465" (a string in the OpenAPI), `smtp_user` resend, `smtp_pass` the key. Skipped if another SMTP host is set. |
 | Send test email | Auto after auth | To the account owner only. Free plan: 100/day. |
 | Requests | n/a | 10 req/s per team; `User-Agent` header required. |
 
@@ -512,7 +512,7 @@ Sources: https://resend.com/docs/guides/building-a-resend-oauth-client.md and ht
   - There is no verification or review of apps yet, so the consent screen shows the CIMD host.
 - **Scopes:**
   - `emails:send` covers send routes only.
-  - `full_access` covers everything else, which presumably includes Domains and API Keys: **UNVERIFIED**.
+  - `full_access` is required for every other route, including Domains and API Keys (verified 2026-12-12).
   - If `scope` is omitted, both scopes are granted.
 - **Token lifetimes:**
   - Access tokens: `expires_in` 900 (**15 minutes**) in the example.
@@ -525,8 +525,8 @@ Sources: https://resend.com/docs/guides/building-a-resend-oauth-client.md and ht
   - `POST /domains`: `name`, `region` (us-east-1, eu-west-1, sa-east-1, ap-northeast-1), custom return path (defaults to `send`), open and click tracking, `tracking_subdomain`, `tls`, `capabilities{sending,receiving}`.
   - The response includes `records[]` with `record`, `name`, `type`, `ttl`, `status`, `value` and `priority`: DKIM TXT, SPF MX and TXT on `send.`, and an optional tracking CNAME.
   - `POST /domains/{domain_id}/verify` starts asynchronous verification and emits `domain.updated` webhooks.
-  - `GET /domains/{domain_id}` fetches a domain (path inferred from the docs' naming; not opened).
-- **API keys:** `POST /api-keys` with `name` (at most 50 characters) and `permission` of `full_access` or `sending_access`. A `sending_access` key can be restricted to one domain (the `domain_id` parameter name is **UNVERIFIED**). The response is `{id, token}`; whether the token is shown only once is **UNVERIFIED**, so store it immediately.
+  - `GET /domains/{domain_id}` fetches a domain with its records and statuses (verified 2026-12-12). `GET /domains` lists them.
+- **API keys:** `POST /api-keys` with `name` (at most 50 characters) and `permission` of `full_access` or `sending_access`. A `sending_access` key can be restricted to one domain with `domain_id` (verified 2026-12-12). The response is `{id, token}`; whether the token is shown only once is **UNVERIFIED**, so store it immediately.
 - **Every request needs a `User-Agent`**, or it gets a 403.
 
 #### Rate limits and free tier

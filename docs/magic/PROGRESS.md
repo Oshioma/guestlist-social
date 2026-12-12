@@ -237,7 +237,7 @@ sends. Projects are created without a region, so Supabase picks its default;
 
 Note (not changed here): the older, non-Magic cron routes still accept a spoofable `x-vercel-cron` header.
 
-## Stage 7a: Domains (this PR)
+## Stage 7a: Domains (merged, #451)
 
 | Item | Status | Notes |
 |---|---|---|
@@ -249,7 +249,7 @@ Note (not changed here): the older, non-Magic cron routes still accept a spoofab
 | Remove an address (and anything redirecting to it) from the Vercel project; DNS untouched | 🧪 | Confirmation dialog |
 | Buy a domain: availability + price → registration details form (auto-saved draft) → **approval** (exact name, price, renewal, registrant) → purchase → order follow-up → auto-connect | 🧪 | Order row written before the purchase call; the POST is never retried; an unclear answer is marked "unknown" and reconciled by looking the domain up, never repeated; a changed price buys nothing. Registrant phone/email/address removed from the approval once sent. TLDs needing extra registry details are refused up front |
 | Setup step `configure_domain`: connects the plan's domain, waits for DNS (rechecks every 1 → 5 → 15 min, up to 3 days), completes when every address works over HTTPS | 🧪 | No longer "not available yet" |
-| MCP (live stage 7): `magic_check_domain_availability`, `magic_connect_domain` (write), `magic_check_dns`. Buying is web-only (no contact details through Claude) | 🧪 | Email tools are stage "7b" and not advertised yet |
+| MCP (live stage 7): `magic_check_domain_availability`, `magic_connect_domain` (write), `magic_check_dns`. Buying is web-only (no contact details through Claude) | 🧪 | Email tools went live in Stage 7b |
 | Against a real Vercel account and domain | ⏳ | Needs the Vercel integration (with the Domains scope) and a real domain. Whether an integration token may call the registrar is **unverified**; if not, Magic says so and links to vercel.com/domains |
 
 ### Verification run (Stage 7a)
@@ -265,5 +265,35 @@ Note (not changed here): the older, non-Magic cron routes still accept a spoofab
    without that scope must accept the updated permissions in Vercel.
 3. Website → Domains → Connect a domain you own, or Buy a new domain.
 
-## Next: Stage 7b (Email with Resend)
+## Stage 7b: Email with Resend (this PR)
 
+| Item | Status | Notes |
+|---|---|---|
+| Resend OAuth 2.1 + PKCE (scope `full_access`), no operator setup: Magic serves its own **Client ID Metadata Document** at `/api/magic/oauth/clients/resend.json` and uses that URL as the client_id (Resend's preferred method). A pre-registered confidential client can be used instead via env | 🧪 | Checked against resend.com/docs (2026-12-12). Needs an https origin, so it doesn't work on http://localhost |
+| Tokens encrypted; refresh tokens **rotate** and replaying an old one revokes the grant, so renewal is single-flight behind a DB lease and the new refresh token is stored before use; a dead grant marks the connection "reconnect" | 🧪 | e2e: three concurrent requests → one refresh |
+| Schema (`20261213_magic_email.sql`): email setup gains its Resend connection, region, exact records, per-step progress, key id (never the key), lease; one email setup per website | 🧪 | Applies + replays; `email_rls.sql` |
+| Register the sending domain at Resend (default: the website's own domain, www stripped), or adopt it if this Resend team already has it; region choice; clear message if another Resend team owns it or the plan's domain limit is reached | 🧪 | |
+| Exact SPF (MX + TXT on `send`) and DKIM records from Resend's answer, copy buttons, page re-checks every minute; Resend asked to verify (at most every 10 minutes) | 🧪 | Never hard-coded |
+| Domain on Vercel DNS: Magic adds the records itself, **additively** (never replaces an MX, a CNAME, or a different SPF at the same name), plus DMARC `p=none` only when the domain has no DMARC. Elsewhere: records-only guidance, DMARC recommended | 🧪 | |
+| Once verified: a **sending-only key limited to the domain** → saved as `RESEND_API_KEY` (Vercel "sensitive") + `EMAIL_FROM` → website republished if possible → database sign-in emails through Resend SMTP (only if the website has accounts and **no other SMTP server** is set) → one test email to the account owner, sent with the website's own key | 🧪 | A `RESEND_API_KEY` Magic didn't set is never overwritten. Each step recorded and retried on its own |
+| Email page: connect Resend, set up (domain, From address, sender name, region; auto-saved draft), records, checks, steps, send test, "stop managing in Magic" (nothing at Resend or Vercel is deleted) | 🧪 | |
+| Setup step `configure_email`: waits for Resend to be connected, sets up, waits for DNS (1 → 5 → 15 min, up to 3 days), finishes; skipped honestly when the website has no domain | 🧪 | No longer "not available yet". Resend is now asked for up front (with GitHub/Vercel/Supabase) when the plan sends email |
+| MCP (live stage 7): `magic_configure_email` (write), `magic_verify_email_domain` (read-only: changes nothing outside Magic), `magic_send_test_email` | 🧪 | API keys are never shown to Claude |
+| Against a real Resend account and domain | ⏳ | Needs a real Resend team. Which team the consent screen grants is **unverified** (no documented endpoint names it); Magic labels the connection "Resend" |
+
+### Verification run (Stage 7b)
+
+* `npx tsc --noEmit`: clean · `npm run build`: success
+* `npm run test:magic`: 116/116 · `npm run test:magic:db`: 8 SQL suites pass (migrations apply + replay)
+* Service e2e (not committed): email 14/14 (fake Resend API + OAuth, Vercel, Supabase Management API, Supabase Auth admin, DoH); workflow 10/10, domains 8/8, Vercel 14/14, Supabase 13/13, GitHub 11/11 re-run
+
+### To activate Stage 7b
+
+1. Merge: the migration applies automatically. Nothing to register with Resend.
+2. Optional: to use a pre-registered confidential client instead of the metadata document, register one with
+   `POST https://api.resend.com/oauth/register` (redirect URI `https://guestlistsocial.com/api/magic/oauth/resend/callback`,
+   scope `full_access`, `token_endpoint_auth_method` `client_secret_basic`) and set `MAGIC_RESEND_OAUTH_CLIENT_ID` and
+   `MAGIC_RESEND_OAUTH_CLIENT_SECRET`. `MAGIC_RESEND_DISABLED=1` switches Resend off.
+3. Connections → Resend → Connect, then Website → Email → Set up email.
+
+## Next: Stage 8 (Maintenance, nameserver migration, redirects)

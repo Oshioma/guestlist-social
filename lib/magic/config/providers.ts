@@ -88,9 +88,10 @@ export const MAGIC_PROVIDERS: readonly MagicProviderInfo[] = [
     magicDoes: [
       "Registers your domain for sending email",
       "Adds the email security records (SPF and DKIM) for you when your domain is on Vercel",
+      "Creates a sending-only key for your website and keeps it secret",
       "Sends a test email so you know it works",
     ],
-    costNote: "Resend has a free plan with a monthly sending limit. Higher volumes are paid.",
+    costNote: "Resend's free plan covers a small website (a daily and monthly sending limit, and a few domains). Higher volumes are paid. Magic never upgrades your plan.",
     homepage: "https://resend.com",
     stage: 7,
   },

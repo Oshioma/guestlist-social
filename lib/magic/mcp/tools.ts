@@ -53,6 +53,7 @@ import { after } from "next/server";
 import { getSetupStatus, nudgeSetup, resumeSetup, runDueJobs, startSetup, type SetupView } from "../workflow/engine";
 import { httpCheck, missingConnections, safeLiveUrl } from "../workflow/steps";
 import { checkDomainAvailability, checkDomains, connectDomain, describeDomains, getProjectDomains } from "../server/domains";
+import { checkEmail, configureEmail, describeEmail, getProjectEmail, sendTestEmail, type EmailView } from "../server/email";
 import { MAGIC_MCP_LIVE_STAGE, MAGIC_TOOLS } from "./catalog";
 import { ToolError, type ToolDef, type ToolOutput } from "./jsonrpc";
 
@@ -1081,6 +1082,84 @@ const checkDnsTool: Tool = {
   },
 };
 
+
+function emailText(v: EmailView, page: string): string {
+  if (!v.available) return "Email sending (Resend) isn't switched on in Magic Setup.";
+  if (!v.connected) return `${v.connectionProblem ?? "Resend isn't connected."} The user connects it on the Connections page.`;
+  if (!v.configured) return `Email isn't set up yet.${v.suggestedDomain ? ` Suggested sending domain: ${v.suggestedDomain}.` : " The website needs its own domain first."} Call magic_configure_email to start.`;
+  const missing = v.records.filter((r) => r.required && r.state !== "verified");
+  const lines = [
+    `Sending domain: ${v.domain} (from ${v.fromAddress}). ${v.statusText ?? ""}`,
+    `Checks: SPF ${v.spf}, DKIM ${v.dkim}, DMARC ${v.dmarc}.`,
+    ...(missing.length ? ["Records still needed:", ...missing.map((r) => `  ${r.type} ${r.host} → ${r.value}${r.priority !== null ? ` (priority ${r.priority})` : ""}`)] : []),
+    ...Object.entries(v.steps).map(([k, st]) => `${k}: ${st?.status}${st?.message ? ` (${st.message})` : ""}`),
+    v.lastError ? `Problem: ${v.lastError}` : "",
+    v.complete ? "Email is fully set up." : `The Email page (${page}) shows the records with copy buttons and keeps checking.`,
+  ];
+  return lines.filter(Boolean).join("\n");
+}
+
+const configureEmailTool: Tool = {
+  name: "magic_configure_email",
+  title: "Set up email sending",
+  description:
+    "Set up transactional email for the website through the user's own Resend account: registers the sending domain at Resend (default: the website's own domain), shows the exact SPF/DKIM records, adds them automatically when the domain's DNS is on Vercel (never replacing existing records), and asks Resend to verify. Once verified it creates a sending-only API key limited to that domain, saves it as the website's RESEND_API_KEY on Vercel (secret; never shown), routes the database's sign-in emails through Resend if the website has user accounts (unless another email server is already set), and sends one test email to the account owner. Resend must be connected. Safe to repeat: it continues where it left off.",
+  input: z.object({
+    projectId,
+    domain: domainArg.optional().describe("Domain to send from, e.g. mybakery.com. Default: the website's main domain."),
+    fromLocal: z.string().trim().max(64).optional().describe("The part before the @ in the From address. Default: hello."),
+    fromName: z.string().trim().max(80).optional().describe("The sender name people see. Default: the website's name."),
+    region: z.enum(["us-east-1", "eu-west-1", "sa-east-1", "ap-northeast-1"]).optional().describe("Where Resend sends from. Default us-east-1; use eu-west-1 for European audiences."),
+  }),
+  scope: "magic:write",
+  readOnly: false,
+  openWorld: true,
+  timeoutMs: 55_000,
+  handler: async (args: { projectId: string; domain?: string; fromLocal?: string; fromName?: string; region?: string }, ctx) => {
+    if (!(await checkRateLimit(`magic-email-setup:${ctx.actor.accountId}`, 15, 3600))) throw new ToolError("Too many email changes in the last hour. Try again later.");
+    const current = await getProjectEmail(ctx.actor, args.projectId);
+    const changing = args.domain || args.fromLocal || args.fromName || args.region || !current.configured;
+    const v = changing ? await configureEmail(ctx.actor, args.projectId, args) : await checkEmail(ctx.actor, args.projectId);
+    nudgeAfter(ctx.actor.accountId, args.projectId);
+    const page = `${ctx.origin}/magic/projects/${args.projectId}/email`;
+    return { text: emailText(v, page), data: { ...describeEmail(v), emailPage: page } };
+  },
+};
+
+const verifyEmailDomainTool: Tool = {
+  name: "magic_verify_email_domain",
+  title: "Check email records",
+  description:
+    "Check the website's sending domain with Resend and public DNS: SPF, DKIM and DMARC status and exactly which records are still missing. Changes nothing outside Magic (use magic_configure_email to add records or finish setup).",
+  input: z.object({ projectId }),
+  scope: "magic:read",
+  readOnly: true,
+  openWorld: true,
+  timeoutMs: 30_000,
+  handler: async (args: { projectId: string }, ctx) => {
+    if (!(await checkRateLimit(`magic-email-check:${ctx.actor.accountId}`, 40, 600))) throw new ToolError("Checked very recently. Wait a minute and try again.");
+    const v = ctx.actor.canWrite ? await checkEmail(ctx.actor, args.projectId, { readOnly: true }) : await getProjectEmail(ctx.actor, args.projectId);
+    const page = `${ctx.origin}/magic/projects/${args.projectId}/email`;
+    return { text: emailText(v, page), data: describeEmail(v) };
+  },
+};
+
+const sendTestEmailTool: Tool = {
+  name: "magic_send_test_email",
+  title: "Send a test email",
+  description: "Send a test email from the website's verified sending domain to the account owner, using the website's own sending key. Only works once the domain is verified.",
+  input: z.object({ projectId }),
+  scope: "magic:write",
+  readOnly: false,
+  openWorld: true,
+  timeoutMs: 45_000,
+  handler: async (args: { projectId: string }, ctx) => {
+    if (!(await checkRateLimit(`magic-email-test:${ctx.actor.accountId}`, 5, 3600))) throw new ToolError("That's a lot of test emails. Wait a while before sending another.");
+    const v = await sendTestEmail(ctx.actor, args.projectId);
+    return { text: v.steps.test_email?.message ?? "Test email sent.", data: { lastTestSentAt: v.lastTestSentAt } };
+  },
+};
+
 const IMPLEMENTED: Tool[] = [
   magicStart,
   getOnboardingStatus,
@@ -1115,6 +1194,9 @@ const IMPLEMENTED: Tool[] = [
   checkDomainAvailabilityTool,
   connectDomainTool,
   checkDnsTool,
+  configureEmailTool,
+  verifyEmailDomainTool,
+  sendTestEmailTool,
 ];
 
 /** Tools Claude sees: implemented AND live at the current stage per the catalogue. */

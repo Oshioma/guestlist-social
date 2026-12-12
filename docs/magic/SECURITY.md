@@ -156,6 +156,17 @@ phone, email and address are kept only until the order is sent, then removed fro
 record (name and country remain for the audit trail). The HTTPS check contacts the customer's
 address only after Vercel reports that it points at the website, with redirects disabled.
 
+## Email (Stage 7b)
+Resend is connected with OAuth 2.1 + PKCE; Magic never asks for an API key. Refresh tokens rotate and a
+replayed one revokes the grant, so renewal is single-flight and the new token is stored before use. The
+sending key Magic creates is limited to `sending_access` on one domain, encrypted at rest (bound to account,
+connection and website), sent only to Vercel as a "sensitive" variable and to Supabase as the SMTP password,
+and never returned to the browser, Claude, logs or audit entries (`re_…` is redacted). Magic never overwrites
+a `RESEND_API_KEY` it didn't set, never replaces another SMTP server, and on Vercel DNS only adds records
+(never replacing an MX, a CNAME or a different SPF record). The From name and local part are sanitised so they
+can't inject headers; the test email escapes the website name and goes only to the account owner (or the
+signed-in person who asked). The metadata document is public and holds no secrets.
+
 ## Rate limiting
 Postgres fixed-window limiter (`check_rate_limit`) on sign-up, sign-in and DNS
 lookups (web and MCP). Stage 2 adds: client registration 30/h per IP, token

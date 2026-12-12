@@ -128,11 +128,10 @@ test("the domain step runs only when the plan has a domain, and fits the tick", 
   assert.ok(!def.requiresApproval, "connecting a domain the user owns needs no approval; buying one does");
 });
 
-test("Stage 7a tools: domains live, email (7b) not advertised yet, nothing 'sensitive' live", () => {
+test("Stage 7 tools: domains live, nothing 'sensitive' live", () => {
   assert.equal(MAGIC_MCP_LIVE_STAGE, 7);
   const live = new Set(liveTools().map((t) => t.name));
   for (const n of ["magic_check_domain_availability", "magic_connect_domain", "magic_check_dns"]) assert.ok(live.has(n), n);
-  for (const n of ["magic_configure_email", "magic_verify_email_domain", "magic_send_test_email"]) assert.ok(!live.has(n), n);
   assert.ok(!MAGIC_TOOLS.some((t) => t.stage <= MAGIC_MCP_LIVE_STAGE && t.sensitivity === "sensitive"));
   assert.equal(stageLabel(7.5), "7b");
   assert.equal(stageLabel(8), "8");

@@ -3,9 +3,9 @@
 // idempotent: they reconcile with what already exists before creating
 // anything, so a step can be retried or resumed safely.
 //
-// A step never fakes progress: if something isn't built yet (email arrives
-// in Stage 7b) it is skipped and marked "not available yet", and
-// the workflow ends "partly done" rather than "done".
+// A step never fakes progress: if something isn't built yet it is skipped
+// and marked "not available yet", and the workflow ends "partly done"
+// rather than "done".
 
 import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -26,6 +26,7 @@ import {
 } from "../server/supabase";
 import { getApproval, isExpired } from "../server/approvals";
 import { checkDomains, connectDomain, getProjectDomains } from "../server/domains";
+import { checkEmail, configureEmail, getProjectEmail, listResendConnections, resendAvailable } from "../server/email";
 
 export type StepContext = {
   actor: Actor;
@@ -40,6 +41,10 @@ export type StepContext = {
 export type StepRunner = (c: StepContext) => Promise<StepOutcome>;
 
 const done = (note: string, output: Record<string, unknown> = {}): StepOutcome => ({ kind: "completed", note, output });
+
+export function needsEmail(plan: SetupPlan): boolean {
+  return plan.services.some((s) => s.provider === "resend" && s.necessity === "required");
+}
 
 export function needsDatabase(plan: SetupPlan): boolean {
   return plan.features.database || plan.features.auth;
@@ -59,6 +64,11 @@ export async function missingConnections(accountId: string, plan: SetupPlan): Pr
   if (needsDatabase(plan)) {
     if (!supabaseAvailable()) missing.push({ provider: "supabase", reason: "Supabase isn't switched on in Magic Setup yet.", switchedOff: true });
     else if (!(await listSupabaseConnections(accountId)).some((c) => c.status === "connected")) missing.push({ provider: "supabase", reason: "Connect Supabase." });
+  }
+
+  if (needsEmail(plan)) {
+    if (!resendAvailable()) missing.push({ provider: "resend", reason: "Resend isn't switched on in Magic Setup yet.", switchedOff: true });
+    else if (!(await listResendConnections(accountId)).some((c) => c.status === "connected")) missing.push({ provider: "resend", reason: "Connect Resend." });
   }
   return missing;
 }
@@ -266,8 +276,42 @@ export const STEP_RUNNERS: Record<StepKey, StepRunner> = {
     };
   },
 
-  async configure_email() {
-    return { kind: "skipped", notAvailableYet: true, note: "Email sending (Resend) arrives in the next stage of Magic Setup." };
+  async configure_email(c) {
+    const current = await getProjectEmail(c.actor, c.project.id);
+    if (!current.connected) {
+      return {
+        kind: "waiting",
+        wait: "awaiting_authorisation",
+        note: current.connectionProblem ?? `Connect Resend at ${c.origin}/magic/connect so Magic can set up email.`,
+        output: { connect_url: `${c.origin}/magic/connect` },
+      };
+    }
+    if (!current.configured && !current.suggestedDomain) {
+      return { kind: "skipped", note: "Email needs your own domain, and this website doesn't have one yet. Connect a domain, then set up email on the Email page." };
+    }
+    const v = current.configured ? await checkEmail(c.actor, c.project.id) : await configureEmail(c.actor, c.project.id, {});
+    if (v.complete) return done(`Email sends from ${v.fromAddress}; a test email was sent.`, { domain: v.domain, from: v.fromAddress });
+    const failed = Object.values(v.steps).find((s) => s?.status === "error");
+    if (v.status === "verified" && failed) throw new MagicError("internal", failed.message ?? "Finishing the email setup failed.");
+    const required = v.records.filter((r) => r.required && r.state !== "verified").length;
+    const onVercel = v.steps.dns?.status === "done";
+    const note =
+      v.lastError && v.status !== "verified"
+        ? v.lastError
+        : v.status === "verified"
+          ? "Finishing the email setup."
+          : onVercel
+            ? `Added the email records on Vercel for ${v.domain}; Resend is checking them.`
+            : required
+              ? `Add ${required} DNS record${required === 1 ? "" : "s"} for ${v.domain} (the Email page shows exactly what). Magic keeps checking; changes can take a few hours to show up.`
+              : `Resend is checking ${v.domain}'s records.`;
+    return {
+      kind: "waiting",
+      wait: "awaiting_external_verification",
+      pace: "dns",
+      note,
+      output: { connect_url: `${c.origin}/magic/projects/${c.project.id}/email`, records: required },
+    };
   },
 
   async verify_authentication({ actor, project }) {
@@ -317,7 +361,9 @@ export const STEP_RUNNERS: Record<StepKey, StepRunner> = {
     const parts = [repo && `code in GitHub ${repo.fullName}`, hosting && `hosted on Vercel (${hosting.name})`, db && `database in Supabase (${db.name})`].filter(Boolean);
     const tasks: string[] = [];
     if (project.setup_plan?.domainWorkflow && project.setup_plan.domainWorkflow !== "vercel_url") tasks.push("Connect the website's own domain (Magic Setup Stage 7).");
-    if (project.setup_plan?.features.email) tasks.push("Set up email sending with Resend (Magic Setup Stage 7).");
+    if (project.setup_plan?.features.email && !(await getProjectEmail(actor, project.id).then((v) => v.complete, () => false))) {
+      tasks.push("Finish setting up email sending with Resend (Email page).");
+    }
     await updateProjectContext(actor, project.id, {
       addDecisions: [{ decision: `Initial setup by Magic: ${parts.join(", ")}.`, reason: finishedAt.verify_website ? "Website verified live." : undefined }],
       ...(tasks.length ? { addOutstandingTasks: tasks } : {}),

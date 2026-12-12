@@ -61,7 +61,7 @@ export default async function DomainsPage({ params }: { params: Promise<{ id: st
         </section>
         <StageNote stage="Coming later">
           Moving a domain&apos;s nameservers to Vercel (with a full copy of your current records first) and changing existing records with your approval
-          come in a later stage. Email sending (Resend) comes next.
+          come in a later stage. To send email from your domain, use the <a href={`/magic/projects/${project.id}/email`}>Email</a> page.
         </StageNote>
       </div>
     </div>

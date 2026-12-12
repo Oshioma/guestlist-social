@@ -100,7 +100,7 @@ export const STEP_DEFINITIONS: readonly StepDefinition[] = [
   { key: "deploy", title: "Deploy website", plain: "Publish your website", provider: "vercel", maxAttempts: 3, timeoutMs: 30_000 },
   { key: "verify_website", title: "Verify website", plain: "Check your website is live", maxAttempts: 10, timeoutMs: 15_000 },
   { key: "configure_domain", title: "Configure domain", plain: "Connect your domain", provider: "vercel", when: (p) => p.domainWorkflow !== "vercel_url", maxAttempts: 5, timeoutMs: 55_000 },
-  { key: "configure_email", title: "Configure email", plain: "Set up email sending", provider: "resend", when: (p) => p.services.some((s) => s.provider === "resend" && s.necessity === "required"), maxAttempts: 5, timeoutMs: 30_000 },
+  { key: "configure_email", title: "Configure email", plain: "Set up email sending", provider: "resend", when: (p) => p.services.some((s) => s.provider === "resend" && s.necessity === "required"), maxAttempts: 5, timeoutMs: 55_000 },
   { key: "verify_authentication", title: "Verify sign-up and log-in", plain: "Check sign-up and log-in work", when: (p) => p.features.auth, maxAttempts: 5, timeoutMs: 30_000 },
   { key: "security_checks", title: "Run security checks", plain: "Check your security settings", maxAttempts: 3, timeoutMs: 30_000 },
   { key: "generate_documentation", title: "Generate project documentation", plain: "Write project notes for Claude", provider: "github", maxAttempts: 5, timeoutMs: 30_000 },
