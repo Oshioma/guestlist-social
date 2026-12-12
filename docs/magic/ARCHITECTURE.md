@@ -336,6 +336,30 @@ website, MCP tools and pg_cron.
 * **Diagnose** = health check + focus from the person's words + build-log clues
   for the newest failed production deployment + grouped runtime errors.
 
+## 7e. DNS moves, security, backups, costs (Stage 8b)
+
+Pure rules live in `lib/magic/dns-ops.ts`, `audit-rules.ts`, `backup-plan.ts`
+and `costs.ts`; the calls in `server/dns.ts`, `security.ts`, `backups.ts` and
+`costs.ts`.
+
+* **DNS**: snapshots come from public DNS (fixed DoH resolver, validated
+  labels) or Vercel's records API, and are stored before and after every change
+  (`pre_migration`, `pre_change`, `post_change`). Three approvals:
+  `vercel.prepare_dns_zone` (add the domain to Vercel DNS, copy missing records,
+  never replace), `vercel.replace_dns_record` (re-reads the zone and refuses if
+  any record changed), `vercel.set_redirects` (main address first). The
+  nameserver switch is the person's, at their registrar.
+* **Security audit**: one source per service, each `checked`/`skipped`/
+  `unknown`. Findings are coded by source prefix (`gh.`, `vercel.`, `sb.`,
+  `web.`, `email.`, `db.`) and only a `checked` source resolves its own stale
+  findings.
+* **Backups**: Magic configuration snapshots (`magic_backups.details`, names
+  never values) plus Supabase's own backups listed live. The only restore Magic
+  runs is PITR (`supabase.restore_pitr`), re-validated against the window at run
+  time. Daily pg_cron `magic-retention-daily` prunes old snapshots in SQL.
+* **Costs**: only provider-reported figures (Vercel FOCUS charges by project
+  tag, domain prices); everything else is a plan name or a link.
+
 ## 8. Project intelligence
 
 `magic_project_context` (summary, architecture, decisions, known issues,

@@ -727,3 +727,19 @@ export async function githubStatus(accountId: string): Promise<{
     };
   }
 }
+
+/**
+ * The website's active repository, with a token. Server-only: the token never
+ * leaves lib/magic/server. Null if there's no repository or GitHub isn't connected.
+ */
+export async function repositoryAccess(actor: Actor, projectId: string): Promise<{ token: string; id: string; fullName: string; defaultBranch: string } | null> {
+  await getProject(actor, projectId);
+  const row = await repoResource(actor, projectId);
+  if (!row || row.status !== "active" || !row.external_name) return null;
+  try {
+    const { token } = await githubAccessToken(actor.accountId);
+    return { token, id: row.external_id, fullName: row.external_name, defaultBranch: String(row.metadata.default_branch ?? "main") };
+  } catch {
+    return null;
+  }
+}

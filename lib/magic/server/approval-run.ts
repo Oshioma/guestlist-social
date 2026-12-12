@@ -7,6 +7,8 @@ import { consumeApproval, finishApproval, type ApprovalRow } from "./approvals";
 import { runApprovedDatabase, runApprovedMigration, runApprovedRestore } from "./supabase";
 import { runApprovedProductionChange } from "./vercel";
 import { runApprovedPurchase } from "./domains";
+import { runApprovedDnsZonePrep, runApprovedRecordFix, runApprovedRedirects } from "./dns";
+import { runApprovedPitr } from "./backups";
 import { safeErrorMessage } from "../redact";
 
 export async function approveAndRun(actor: Actor, id: string, fingerprint: string): Promise<{ approval: ApprovalRow; result: Record<string, unknown> }> {
@@ -38,6 +40,26 @@ export async function approveAndRun(actor: Actor, id: string, fingerprint: strin
       case "supabase.restore_project": {
         const r = await runApprovedRestore(actor, approval);
         result = { ref: r.ref, status: r.status };
+        break;
+      }
+      case "vercel.prepare_dns_zone": {
+        const r = await runApprovedDnsZonePrep(actor, approval);
+        result = { apex: r.apex, created: r.created, existing: r.existing, failed: r.failed.slice(0, 10), nameservers: r.nameservers };
+        break;
+      }
+      case "vercel.replace_dns_record": {
+        const r = await runApprovedRecordFix(actor, approval);
+        result = { apex: r.apex, changed: r.changed };
+        break;
+      }
+      case "vercel.set_redirects": {
+        const r = await runApprovedRedirects(actor, approval);
+        result = { primary: r.primary };
+        break;
+      }
+      case "supabase.restore_pitr": {
+        const r = await runApprovedPitr(actor, approval);
+        result = { ref: r.ref, target_unix: r.target };
         break;
       }
       default:

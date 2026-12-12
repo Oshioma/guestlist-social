@@ -51,6 +51,10 @@ import {
   type TableInfo,
 } from "@/lib/magic/server/supabase";
 import { rejectApproval } from "@/lib/magic/server/approvals";
+import { listDnsConflicts, planNameserverMove, requestDnsZonePrep, requestRecordFix, requestRedirects, type NameserverMovePlan } from "@/lib/magic/server/dns";
+import type { Conflict } from "@/lib/magic/dns-ops";
+import { runSecurityAudit, type SecurityAudit } from "@/lib/magic/server/security";
+import { createConfigSnapshot, planRestore, requestPitrRestore, type MagicBackupView, type RestorePlan } from "@/lib/magic/server/backups";
 import {
   checkDomainAvailability,
   checkDomains,
@@ -755,5 +759,106 @@ export async function requestRollbackAction(projectId: string, input: { deployme
     const { approval } = await requestProductionChange(actor, projectId, { mode: input.undo ? "promote" : "rollback", deploymentId: input.deploymentId ?? null });
     const origin = originFromHeaders(await headers());
     return { approvalUrl: approvalUrl(origin, approval.id).replace(origin, ""), summary: approval.summary };
+  });
+}
+
+// ── Stage 8b: DNS moves, redirects, security audit, backups ─────────────────
+
+async function approvalLink(id: string): Promise<string> {
+  const origin = originFromHeaders(await headers());
+  return approvalUrl(origin, id).replace(origin, "");
+}
+
+async function dnsLimit(accountId: string) {
+  if (!(await checkRateLimits([{ key: `magic-dns-approval:${accountId}`, limit: 10, windowSeconds: 3600 }]))) {
+    throw new MagicError("limit_reached", "Too many DNS requests in the last hour. Please try again later.");
+  }
+}
+
+export async function planNameserverMoveAction(projectId: string): Promise<Result<NameserverMovePlan>> {
+  if (!isUuid(projectId)) return { ok: false, error: "Website not found." };
+  return withActor(async (actor, ctx) => {
+    if (!(await checkRateLimits([{ key: `magic-dns-snapshot:${ctx.accountId}`, limit: 20, windowSeconds: 3600 }]))) {
+      throw new MagicError("limit_reached", "Too many snapshots in the last hour. Please try again later.");
+    }
+    const plan = await planNameserverMove(actor, projectId);
+    revalidatePath(`/magic/projects/${projectId}/domains`);
+    return plan;
+  });
+}
+
+export async function requestDnsZonePrepAction(projectId: string): Promise<Result<{ approvalUrl: string }>> {
+  if (!isUuid(projectId)) return { ok: false, error: "Website not found." };
+  return withActor(async (actor, ctx) => {
+    await dnsLimit(ctx.accountId);
+    const { approval } = await requestDnsZonePrep(actor, projectId);
+    return { approvalUrl: await approvalLink(approval.id) };
+  });
+}
+
+export async function listDnsConflictsAction(projectId: string): Promise<Result<{ apex: string; conflicts: Conflict[] }>> {
+  if (!isUuid(projectId)) return { ok: false, error: "Website not found." };
+  return withActor((actor) => listDnsConflicts(actor, projectId));
+}
+
+export async function requestRecordFixAction(projectId: string): Promise<Result<{ approvalUrl: string }>> {
+  if (!isUuid(projectId)) return { ok: false, error: "Website not found." };
+  return withActor(async (actor, ctx) => {
+    await dnsLimit(ctx.accountId);
+    const { approval } = await requestRecordFix(actor, projectId);
+    return { approvalUrl: await approvalLink(approval.id) };
+  });
+}
+
+export async function requestRedirectsAction(projectId: string, input: { primary: string; permanent?: boolean }): Promise<Result<{ approvalUrl: string }>> {
+  if (!isUuid(projectId)) return { ok: false, error: "Website not found." };
+  if (typeof input?.primary !== "string" || input.primary.length > 253) return { ok: false, error: "Choose the main address." };
+  return withActor(async (actor, ctx) => {
+    await dnsLimit(ctx.accountId);
+    const { approval } = await requestRedirects(actor, projectId, { primary: input.primary, permanent: input.permanent !== false });
+    return { approvalUrl: await approvalLink(approval.id) };
+  });
+}
+
+export async function runSecurityAuditAction(projectId: string): Promise<Result<SecurityAudit>> {
+  if (!isUuid(projectId)) return { ok: false, error: "Website not found." };
+  return withActor(async (actor, ctx) => {
+    if (!(await checkRateLimits([{ key: `magic-audit:${ctx.accountId}`, limit: 20, windowSeconds: 3600 }]))) {
+      throw new MagicError("limit_reached", "Audited very recently. Please wait a while.");
+    }
+    const a = await runSecurityAudit(actor, projectId);
+    revalidatePath(`/magic/projects/${projectId}/security`);
+    return a;
+  });
+}
+
+export async function createSnapshotAction(projectId: string): Promise<Result<MagicBackupView>> {
+  if (!isUuid(projectId)) return { ok: false, error: "Website not found." };
+  return withActor(async (actor, ctx) => {
+    if (!(await checkRateLimits([{ key: `magic-backup:${ctx.accountId}`, limit: 20, windowSeconds: 3600 }]))) {
+      throw new MagicError("limit_reached", "Too many snapshots in the last hour. Please try again later.");
+    }
+    const b = await createConfigSnapshot(actor, projectId);
+    revalidatePath(`/magic/projects/${projectId}/backups`);
+    return b;
+  });
+}
+
+export async function planRestoreAction(projectId: string, snapshotId?: string | null): Promise<Result<RestorePlan>> {
+  if (!isUuid(projectId)) return { ok: false, error: "Website not found." };
+  if (snapshotId && !isUuid(snapshotId)) return { ok: false, error: "That snapshot doesn't exist." };
+  return withActor((actor) => planRestore(actor, projectId, { snapshotId: snapshotId ?? null }));
+}
+
+export async function requestPitrAction(projectId: string, targetIso: string): Promise<Result<{ approvalUrl: string }>> {
+  if (!isUuid(projectId)) return { ok: false, error: "Website not found." };
+  const t = Date.parse(targetIso);
+  if (!Number.isFinite(t)) return { ok: false, error: "Choose a time to restore to." };
+  return withActor(async (actor, ctx) => {
+    if (!(await checkRateLimits([{ key: `magic-restore:${ctx.accountId}`, limit: 5, windowSeconds: 3600 }]))) {
+      throw new MagicError("limit_reached", "Too many restore requests in the last hour. Please try again later.");
+    }
+    const { approval } = await requestPitrRestore(actor, projectId, { targetUnix: Math.floor(t / 1000) });
+    return { approvalUrl: await approvalLink(approval.id) };
   });
 }

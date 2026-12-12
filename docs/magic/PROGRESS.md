@@ -296,7 +296,7 @@ Note (not changed here): the older, non-Magic cron routes still accept a spoofab
    `MAGIC_RESEND_OAUTH_CLIENT_SECRET`. `MAGIC_RESEND_DISABLED=1` switches Resend off.
 3. Connections → Resend → Connect, then Website → Email → Set up email.
 
-## Stage 8a: Maintenance — health, diagnose, repair, rollback (this PR)
+## Stage 8a: Maintenance — health, diagnose, repair, rollback (merged, PR #457)
 
 | Item | Status | Notes |
 |---|---|---|
@@ -310,7 +310,7 @@ Note (not changed here): the older, non-Magic cron routes still accept a spoofab
 | Wake a paused database with approval: `POST /v1/projects/{ref}/restore`; 402 explained (free-project limit / plan) | 🧪 | Checked against supabase.com/docs (2026-12-12) |
 | Schema (`20261214_magic_maintenance.sql`): `run_id`/`area` on health rows, `health_status`/`health_checked_at` on projects (customers can't change them: trigger), cron job | 🧪 | Applies + replays; `maintenance_rls.sql` |
 | UI: new **Health** tab (check, results, repairs), health card on Overview, "Live version" panel with rollback / undo on Deployments, approval page for both new actions | 🧪 | |
-| MCP (live stage 8): `magic_health_check`, `magic_diagnose`, `magic_plan_repair`, `magic_get_runtime_errors`, `magic_get_database_health` (read-only), `magic_execute_repair`, `magic_rollback_deployment` (approval-gated) | 🧪 | 8b tools (nameserver migration, redirects, backups, restore plans, costs, security audit) stay hidden until built |
+| MCP (live stage 8): `magic_health_check`, `magic_diagnose`, `magic_plan_repair`, `magic_get_runtime_errors`, `magic_get_database_health` (read-only), `magic_execute_repair`, `magic_rollback_deployment` (approval-gated) | 🧪 | 8b tools went live in Stage 8b |
 | Against real Vercel/Supabase accounts | ⏳ | Runtime-log stream framing and rollback job timing are per the docs, not yet seen live |
 
 ### Verification run (Stage 8a)
@@ -324,4 +324,35 @@ Note (not changed here): the older, non-Magic cron routes still accept a spoofab
 1. Merge: the migration applies automatically and schedules `magic-health-hourly` (needs pg_cron + `call_app_cron`, as for the workflow tick).
 2. Nothing to register. Uses the existing `CRON_SECRET`.
 
-## Next: Stage 8b (nameserver migration, redirects, security audit, backups, costs)
+## Stage 8b: DNS moves, redirects, security audit, backups, costs (this PR)
+
+| Item | Status | Notes |
+|---|---|---|
+| DNS snapshot from public DNS (fixed DoH resolver): apex A/AAAA/MX/TXT/CAA/NS, www, mail, send, autodiscover, `_dmarc`, common DKIM selectors, `_vercel`, plus every name Magic set up. A records behind a CNAME are dropped. Saved in `magic_dns_snapshots` | 🧪 | Honest limit shown every time: public DNS can't list a whole zone |
+| Nameserver move plan (`magic_plan_nameserver_migration`): what to copy, what's skipped (apex NS; addresses connected to the website, which Vercel answers for) and why; after the move, compares with the last pre-move snapshot and flags lost records (email ones critical) | 🧪 | |
+| Prepare Vercel DNS with approval (`vercel.prepare_dns_zone`): `POST /v7/domains {method:"add",zone:true}` if needed, then `POST /v2/domains/{d}/records` for each missing record (MX with `mxPriority`); never replaces; post-change snapshot from the Vercel API; result shows Vercel's `intendedNameservers` | 🧪 | **The nameserver switch stays with the person at their registrar** (only Vercel-registered domains have a nameserver API) |
+| Replace blocking records with approval (`vercel.replace_dns_record`): pre-change snapshot; first clash `PATCH /v1/domains/records/{id}`, extra address records at the same name `DELETE`; refuses if any record changed since the request | 🧪 | |
+| Redirects with approval (`vercel.set_redirects`): `PATCH /v9/projects/{id}/domains/{d}` main address first (no loop), partner → 308; Magic's domain rows and `primary_domain` follow | 🧪 | |
+| Security audit (`magic_security_audit`): GitHub (public repo, Dependabot alerts, secret scanning), Vercel (`NEXT_PUBLIC_` secrets, plain-text secrets, open preview links), Supabase (security advisor lints, sign-up/password rules, RLS), live-site headers (HSTS, nosniff, framing, referrer), email DNS (DMARC/SPF). Findings recorded per source prefix; a source that couldn't be checked keeps its findings open and is shown as "couldn't check" | 🧪 | Supabase advisors endpoint is marked experimental |
+| Configuration snapshots (`magic_create_backup`): domains + redirects, DNS records, Vercel setting **names** (never values), live deployment, latest commit, table layout. Newest 20 kept, 180 days | 🧪 | Not a copy of the data: Supabase has no create-backup API |
+| Backups list + restore plan (`magic_list_backups`, `magic_plan_restore`): Supabase `GET /database/backups` (daily backups / PITR window), org plan; options: roll back the website, PITR (approval), daily backup via dashboard, CLI dump on Free, settings diff vs a snapshot as manual steps | 🧪 | |
+| Point-in-time restore with approval (`supabase.restore_pitr`, `magic_restore_database`): only inside the reported window, re-checked at run time; `POST /database/backups/restore-pitr` | 🧪 | Heavy warnings: data after that moment is lost; offline while restoring |
+| Costs (`magic_get_costs`): Vercel `GET /v1/billing/charges` (FOCUS JSONL) filtered to the project's `Tags.ProjectId`; 403 → "not shared" (needs Owner/Billing role); Supabase plan name only; domain purchase price + renewal price/date; Resend/GitHub links | 🧪 | Never estimated |
+| Schema (`20261215_magic_stage8b.sql`): `magic_backups.details` (bounded), DNS snapshot bounds, indexes, `magic_prune_snapshots()` + pg_cron `magic-retention-daily` (keeps each domain's newest pre-move baseline) | 🧪 | Applies + replays; `stage8b_rls.sql` |
+| UI: Domains (main address, snapshot + move plan, records in the way, snapshot history), Security (run audit, sources), Backups (snapshots, compare, database backups, ways back, PITR form with draft auto-save), new **Costs** tab, approval page for the four new actions | 🧪 | |
+| MCP live stage 8.5 ("8b"): read `magic_plan_nameserver_migration`, `magic_security_audit`, `magic_list_backups`, `magic_plan_restore`, `magic_get_costs`; write `magic_create_backup`; approval-gated `magic_prepare_dns_move`, `magic_replace_dns_records`, `magic_configure_redirects`, `magic_restore_database`. Instructions v0.9.0 | 🧪 | Every catalogued tool is now live |
+| Project context → `docs/PROJECT_CONTEXT.md` sync in the customer's repo | ⬜ | Deferred: would write to the customer's repository; needs its own approval design |
+| Against real Vercel/Supabase/GitHub accounts | ⏳ | MX/SRV create bodies, `ssoProtection`/`passwordProtection` shapes, billing access on Hobby, and GitHub App permissions for `vulnerability-alerts` are per the docs or unverified; unknown answers are reported as "couldn't check" |
+
+### Verification run (Stage 8b)
+
+* `npx tsc --noEmit`: clean · `npm run build`: success
+* `npm run test:magic`: 151/151 · `npm run test:magic:db`: 10 SQL suites pass (migrations apply + replay)
+* Service e2e (not committed): stage 8b 11/11 (fake Vercel, Supabase Management API, DoH, live site); health 13/13, workflow 10/10, Vercel 14/14, Supabase 13/13, domains 8/8, email 14/14, GitHub 11/11 re-run
+
+### To activate Stage 8b
+
+1. Merge: the migration applies automatically and schedules `magic-retention-daily` (pure SQL, needs pg_cron).
+2. Supabase OAuth scopes are fixed on the OAuth app itself: check it grants Database read + write (advisors, backups, PITR) and Auth read (sign-in settings). If they're added later, customers reconnect Supabase. Without them, those audit sources show "couldn't check" and backups show the permission message; nothing breaks.
+
+## Next: Stage 9

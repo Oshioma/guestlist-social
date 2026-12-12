@@ -12,7 +12,7 @@ test("every catalogued live tool is implemented, and nothing unlisted is adverti
   }
 });
 
-const APPROVAL_GATED = ["magic_rollback_deployment", "magic_execute_repair"];
+const APPROVAL_GATED = ["magic_rollback_deployment", "magic_execute_repair", "magic_prepare_dns_move", "magic_replace_dns_records", "magic_configure_redirects", "magic_restore_database"];
 
 test("tool metadata matches the catalogue and produces valid object schemas", () => {
   for (const tool of liveTools()) {

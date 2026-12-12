@@ -3,6 +3,7 @@ import { loadProjectPage } from "../load";
 import { getProjectRows } from "@/lib/magic/server/queries";
 import { TabSection, StageNote } from "../../../../_components/TabSection";
 import { formatDate } from "../../../../_components/status";
+import { SecurityAuditPanel } from "./SecurityAuditPanel";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Security" };
@@ -29,12 +30,15 @@ export default async function SecurityPage({ params }: { params: Promise<{ id: s
         { key: "d", label: "Found", advanced: true, render: (r) => formatDate(r.detected_at) },
       ]}
       emptyTitle="No security findings"
-      emptyBody="Checks run once your website's infrastructure is connected."
+      emptyBody="Run the audit to check your website's services."
       aside={
-        <StageNote stage="Security audit: Stage 8">
-          Checks include database security rules on every table, secret keys kept out of browser code and your
-          repository, HTTPS on every address, and least-privilege access for Magic itself.
-        </StageNote>
+        <div className="mg-stack">
+          <SecurityAuditPanel projectId={project.id} />
+          <StageNote stage="How fixes work">
+            Each finding says how to fix it. Fixed problems are marked resolved the next time the audit runs. Database security rules are also
+            checked whenever Magic changes your database.
+          </StageNote>
+        </div>
       }
     />
   );

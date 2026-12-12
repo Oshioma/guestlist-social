@@ -172,13 +172,13 @@ test("stored health rows rebuild a report and drop unknown repair kinds", () => 
   assert.equal(reportFromRows([]), null);
 });
 
-test("Stage 8a tools are live; 8b tools are not advertised yet", () => {
-  assert.equal(MAGIC_MCP_LIVE_STAGE, 8);
+test("Stage 8a tools are live (8b ones too, labelled 8b)", () => {
+  assert.ok(MAGIC_MCP_LIVE_STAGE >= 8);
   const live = new Map(liveTools().map((t) => [t.name, t]));
   for (const n of ["magic_health_check", "magic_diagnose", "magic_plan_repair", "magic_execute_repair", "magic_get_runtime_errors", "magic_get_database_health", "magic_rollback_deployment"]) assert.ok(live.has(n), n);
   for (const n of ["magic_health_check", "magic_diagnose", "magic_plan_repair", "magic_get_runtime_errors", "magic_get_database_health"]) assert.equal(live.get(n)!.scope, "magic:read", n);
   for (const n of ["magic_plan_nameserver_migration", "magic_configure_redirects", "magic_create_backup", "magic_security_audit", "magic_get_costs"]) {
-    assert.ok(!live.has(n), `${n} should wait for 8b`);
+    assert.ok(live.has(n), `${n} should be live in 8b`);
     assert.equal(stageLabel(MAGIC_TOOLS.find((t) => t.name === n)!.stage), "8b");
   }
   const repair = live.get("magic_execute_repair")!;
