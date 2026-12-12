@@ -3,8 +3,12 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { getMemberAccess, type MemberAccess } from "@/lib/auth/permissions";
 import {
+  BRAND_BUCKET,
   DERIVED_BUCKET,
   MUSIC_BUCKET,
+  defaultBrandKit,
+  type BrandKit,
+  type BrandKitView,
   ORIGINALS_BUCKET,
   RETENTION_WARNING_DAYS,
   type ClientVideoSettings,
@@ -74,6 +78,27 @@ export async function getClientVideoSettings(clientId: number): Promise<ClientVi
       learned: {},
     }
   );
+}
+
+// The client's brand kit (defaults when none saved yet), with a short-lived
+// link to show the logo. Session client: RLS keeps it staff-only.
+export async function getBrandKit(clientId: number): Promise<BrandKitView> {
+  const supabase = await createClient();
+  const { data } = await supabase.from("video_brand_kits").select("*").eq("client_id", clientId).maybeSingle();
+  const kit = (data as BrandKit | null) ?? defaultBrandKit(clientId);
+  let logoUrl: string | null = null;
+  if (kit.logo_path) {
+    const { data: signed } = await supabase.storage.from(BRAND_BUCKET).createSignedUrl(kit.logo_path, 60 * 60);
+    logoUrl = signed?.signedUrl ?? null;
+  }
+  return {
+    ...kit,
+    logo_scale: Number(kit.logo_scale),
+    logo_opacity: Number(kit.logo_opacity),
+    end_card_s: Number(kit.end_card_s),
+    exists: Boolean(data),
+    logo_url: logoUrl,
+  };
 }
 
 export async function listContentPillars(clientId: number): Promise<string[]> {

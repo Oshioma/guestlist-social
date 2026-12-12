@@ -12,13 +12,14 @@ import tempfile
 import zipfile
 from datetime import datetime, timezone
 
-from . import captions, editor, look, music, planner, render
+from . import brand, captions, editor, look, music, planner, render
 from .media import MediaError
 
 log = logging.getLogger("gl_video")
 DERIVED = "video-derived"
 ORIGINALS = "video-originals"
 MUSIC = "video-music"
+BRAND = "video-brand"
 
 
 def now_iso() -> str:
@@ -120,6 +121,7 @@ def handle_render(job) -> None:
         cap_job = render.CaptionJob(transcripts=_transcripts(job, assets, decisions), style=cap_style)
 
     with tempfile.TemporaryDirectory() as tmp:
+        reel_brand = _brand_for(supa, project, settings, tmp)
         out = os.path.join(tmp, "reel.mp4")
         duration = render.render_reel(
             shots, reel.get("aspect_ratio") or "9:16", out,
@@ -127,6 +129,7 @@ def handle_render(job) -> None:
             look=reel_look,
             music=bed,
             captions=cap_job,
+            brand=reel_brand,
         )
         cover = os.path.join(tmp, "cover.jpg")
         render.poster(out, cover, at=min(0.6, duration / 2))
@@ -155,6 +158,7 @@ def handle_render(job) -> None:
     settings["look_used"] = reel_look.as_dict()
     settings["music_used"] = ({"track_id": track["id"], "title": track["title"], "beat_sync": beat_sync,
                                "volume": volume} if track else None)
+    settings["branding_used"] = reel_brand.summary() if reel_brand else None
     lines = cap_job.lines if cap_job else []
     settings["captions_used"] = {"style": cap_style, "lines": len(lines)} if cap_job else None
     settings["caption_lines"] = [
@@ -170,6 +174,28 @@ def handle_render(job) -> None:
             supa.remove(DERIVED, old)
         except Exception as err:  # noqa: BLE001 — leftovers are harmless; never fail a good render
             log.warning("couldn't remove old render files: %s", err)
+
+
+def _brand_for(supa, project: dict, settings: dict, tmp: str) -> brand.Brand | None:
+    """The client's brand kit, when branding is on for this reel (its own
+    choice in settings.branding, else the project's). The logo is fetched
+    into `tmp`; a missing logo file just means no logo, never a failed render."""
+    own = settings.get("branding") if isinstance(settings.get("branding"), dict) else {}
+    if not bool(own.get("enabled", project.get("branding", True))):
+        return None
+    kit = supa.select_one("video_brand_kits", {"client_id": project["client_id"]})
+    if not kit:
+        return None
+    logo = None
+    if kit.get("logo_path"):
+        ext = os.path.splitext(kit["logo_path"])[1].lower() or ".png"
+        logo = os.path.join(tmp, f"brand-logo{ext}")
+        try:
+            supa.download(BRAND, kit["logo_path"], logo)
+        except Exception as err:  # noqa: BLE001
+            log.warning("couldn't fetch the brand logo: %s", err)
+            logo = None
+    return brand.resolve_brand(kit, logo)
 
 
 def _captions_for(project: dict, settings: dict) -> tuple[bool, str]:
@@ -326,7 +352,8 @@ def handle_export(job) -> None:
                     "generated_at": now_iso(),
                     "reels": [{"title": r["title"], "theme": r.get("theme"), "purpose": r.get("purpose"),
                                "duration_s": r.get("duration_s"), "aspect_ratio": r.get("aspect_ratio"),
-                               "music": _music_report(supa, (r.get("settings") or {}).get("music_used"))}
+                               "music": _music_report(supa, (r.get("settings") or {}).get("music_used")),
+                               "branding": (r.get("settings") or {}).get("branding_used")}
                               for r in reels],
                     "analysis": {k: (project.get("analysis") or {}).get(k)
                                  for k in ("stats", "missing", "excluded_reasons")},

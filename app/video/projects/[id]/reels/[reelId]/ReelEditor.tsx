@@ -27,6 +27,7 @@ import {
   remakeReel,
   removeShot,
   replaceShot,
+  saveReelBranding,
   saveReelCaptions,
   saveReelLook,
   saveReelMusic,
@@ -39,6 +40,7 @@ import { useDraft } from "../../../../_components/useDraft";
 type Job = { kind: string; status: string; progress: number; message: string | null } | null;
 
 type Alt = SegmentView & { usedIn: string | null };
+type BrandingChoice = { projectEnabled: boolean; hasKit: boolean; clientId: number };
 
 type Props = {
   projectId: string;
@@ -49,6 +51,7 @@ type Props = {
   styleLook: { name: string; grade: Grade; transition: Transition };
   music: MusicChoices;
   projectCaptions: { enabled: boolean; style: CaptionStyle };
+  branding: BrandingChoice;
   renderJob: Job;
   editJob: Job;
   editError: string | null;
@@ -204,6 +207,7 @@ export default function ReelEditor(props: Props) {
       <LookPanel reel={reel} styleLook={props.styleLook} busy={busy} run={run} />
       <MusicPanel reel={reel} music={props.music} busy={busy} run={run} />
       <CaptionsPanel reel={reel} project={props.projectCaptions} busy={busy} run={run} />
+      <BrandingPanel reel={reel} branding={props.branding} busy={busy} run={run} />
 
       {/* Shots */}
       <div className="space-y-2">
@@ -930,6 +934,68 @@ function MusicPanel({ reel, music, busy, run }: { reel: ReelView; music: MusicCh
           {used.beat_sync ? ", cut to the beat" : ""}
         </span>
       )}
+    </div>
+  );
+}
+
+function BrandingPanel({
+  reel,
+  branding,
+  busy,
+  run,
+}: {
+  reel: ReelView;
+  branding: BrandingChoice;
+  busy: boolean;
+  run: Run;
+}) {
+  const own = reel.settings.branding?.enabled;
+  const value = own === undefined ? "" : own ? "on" : "off";
+  const used = reel.settings.branding_used;
+  const select = "rounded-lg border border-zinc-200 bg-white px-2 py-1.5 text-sm disabled:opacity-50";
+  if (!branding.hasKit) {
+    return (
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-2xl border border-zinc-200 bg-white px-5 py-4">
+        <span className="text-base font-semibold">Branding</span>
+        <span className="text-sm text-zinc-500">
+          No brand kit for this client yet.{" "}
+          <Link href={`/video/clients/${branding.clientId}`} className="font-medium text-zinc-900 underline">
+            Set one up
+          </Link>
+        </span>
+      </div>
+    );
+  }
+  const usedParts = used
+    ? [used.watermark ? "logo" : null, used.primary || used.accent ? "colours" : null, used.end_card ? "end card" : null]
+        .filter(Boolean)
+        .join(", ")
+    : "";
+  return (
+    <div className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-2xl border border-zinc-200 bg-white px-5 py-4">
+      <span className="text-base font-semibold">Branding</span>
+      <select
+        className={select}
+        disabled={busy}
+        value={value}
+        onChange={(e) =>
+          run(() =>
+            saveReelBranding({ reelId: reel.id, enabled: e.target.value === "" ? null : e.target.value === "on" })
+          )
+        }
+      >
+        <option value="">As the project ({branding.projectEnabled ? "on" : "off"})</option>
+        <option value="on">On</option>
+        <option value="off">Off</option>
+      </select>
+      {reel.rendered_version != null && (
+        <span className="text-xs text-zinc-500">
+          {used ? `Made with ${usedParts || "the brand font"}` : "Made without branding"}
+        </span>
+      )}
+      <Link href={`/video/clients/${branding.clientId}`} className="text-xs font-medium text-zinc-600 hover:text-zinc-900">
+        Edit brand kit
+      </Link>
     </div>
   );
 }

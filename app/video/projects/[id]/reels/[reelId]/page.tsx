@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import {
+  getBrandKit,
   getProject,
   listActiveJobs,
   listFailedJobs,
@@ -20,12 +21,13 @@ export default async function ReelEditorPage({ params }: { params: Promise<{ id:
   const project = await getProject(id);
   if (!project) notFound();
 
-  const [assets, jobs, failedJobs, presets, tracks] = await Promise.all([
+  const [assets, jobs, failedJobs, presets, tracks, kit] = await Promise.all([
     listProjectAssets(project.id),
     listActiveJobs(project.id),
     listFailedJobs(project.id),
     listStylePresets(true),
     listMusicTracks(project.client_id),
+    getBrandKit(project.client_id),
   ]);
   const projectTrack = tracks.find((t) => t.id === project.music_track_id) ?? null;
   const music = {
@@ -85,6 +87,11 @@ export default async function ReelEditorPage({ params }: { params: Promise<{ id:
         styleLook={styleLook}
         music={music}
         projectCaptions={{ enabled: Boolean(project.captions), style: project.caption_style ?? "bold" }}
+        branding={{
+          projectEnabled: project.branding ?? true,
+          hasKit: kit.exists && Boolean(kit.logo_path || kit.primary_color || kit.accent_color || kit.font !== "classic" || (kit.end_card && kit.end_card_text.trim())),
+          clientId: project.client_id,
+        }}
         renderJob={renderJob}
         editJob={editJob}
         editError={editFailed ? friendlyJobError(editFailed.error ?? "unknown error") : null}

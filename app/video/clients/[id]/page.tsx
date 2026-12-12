@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import {
+  getBrandKit,
   getClient,
   getClientVideoSettings,
   listClientAssets,
@@ -9,6 +10,7 @@ import {
 import { Card, primaryBtn } from "../../_components/ui";
 import AssetGrid from "../../projects/[id]/AssetGrid";
 import ClientStyleForm from "./ClientStyleForm";
+import BrandKitForm from "./BrandKitForm";
 
 export const dynamic = "force-dynamic";
 
@@ -19,10 +21,11 @@ export default async function VideoClientPage({ params }: { params: Promise<{ id
   const client = await getClient(clientId);
   if (!client) notFound();
 
-  const [settings, pillars, assets] = await Promise.all([
+  const [settings, pillars, assets, kit] = await Promise.all([
     getClientVideoSettings(clientId),
     listContentPillars(clientId),
     listClientAssets(clientId),
+    getBrandKit(clientId),
   ]);
 
   return (
@@ -40,8 +43,9 @@ export default async function VideoClientPage({ params }: { params: Promise<{ id
       </div>
 
       <div className="grid gap-6 lg:grid-cols-3">
-        <div className="lg:col-span-2">
+        <div className="space-y-6 lg:col-span-2">
           <ClientStyleForm settings={settings} />
+          <BrandKitForm kit={kit} />
         </div>
         <div className="space-y-6">
           <Card className="space-y-2">

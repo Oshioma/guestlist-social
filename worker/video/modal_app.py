@@ -36,6 +36,14 @@ image = (
         "anthropic==2.18.0",
         "faster-whisper==1.2.1",
     )
+    # Brand fonts (open licence, Google Fonts) for on-screen text, captions and end cards.
+    .env({"VIDEO_FONTS_DIR": "/opt/fonts"})
+    .run_commands(
+        "mkdir -p /opt/fonts && cp /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf /opt/fonts/ && cd /opt/fonts"
+        " && for f in poppins/Poppins-Bold.ttf anton/Anton-Regular.ttf bebasneue/BebasNeue-Regular.ttf"
+        " archivoblack/ArchivoBlack-Regular.ttf dmserifdisplay/DMSerifDisplay-Regular.ttf; do"
+        " curl -fsSL -O https://raw.githubusercontent.com/google/fonts/main/ofl/$f; done"
+    )
     # Speech-to-text model for captions, baked into the image (no download per run).
     .env({"HF_HOME": "/opt/hf", "VIDEO_WHISPER_MODEL": "small"})
     .run_commands(

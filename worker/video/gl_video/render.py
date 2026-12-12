@@ -13,8 +13,9 @@ Per shot:
      colour/exposure between shots), optional on-screen text, short audio
      fades so cuts don't click
 Then all shots are joined (straight cuts: stream copy; crossfade or dip to
-black: one re-encode with xfade) and the audio is loudness-levelled for
-social (-14 LUFS).
+black: one re-encode with xfade), the client's end card is added, and a
+final pass adds the logo watermark, burns in captions, mixes music and
+levels the sound for social (-14 LUFS).
 """
 
 from __future__ import annotations
@@ -29,8 +30,10 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from . import brand as brands
 from . import captions as caps
 from . import look as looks
+from .brand import Brand
 from .look import Look
 from .media import MediaError, _ffmpeg_has_filter, _tonemap_chain
 from .music import MusicBed, mix_graph
@@ -230,8 +233,8 @@ def _font() -> str | None:
 
 
 def text_filter(text: str, out_w: int, out_h: int, pos: str, workdir: str, name: str,
-                style: str = "bold_box") -> str | None:
-    font = _font()
+                style: str = "bold_box", brand: Brand | None = None) -> str | None:
+    font = brands.font_file(brand.font) if brand else _font()
     if not text.strip() or not font or not _ffmpeg_has_filter("drawtext"):
         return None
     chars = 16 if out_w < out_h else 26
@@ -245,8 +248,12 @@ def text_filter(text: str, out_w: int, out_h: int, pos: str, workdir: str, name:
     elif style == "outline":
         deco = f":borderw={max(2, size // 14)}:bordercolor=black@0.85"
     else:
-        deco = f":box=1:boxcolor=black@0.45:boxborderw={size // 2}"
-    return (f"drawtext=fontfile={font}:textfile={path}:expansion=none:fontsize={size}:fontcolor=white"
+        box = brands.ff_colour(brand.primary, 0.88) if brand and brand.primary else "black@0.45"
+        deco = f":box=1:boxcolor={box}:boxborderw={size // 2}"
+    colour = "white"
+    if style == "bold_box" and brand and brand.primary:
+        colour = brands.ff_colour(brands.text_on(brand.primary))
+    return (f"drawtext=fontfile={font}:textfile={path}:expansion=none:fontsize={size}:fontcolor={colour}"
             f":line_spacing={size // 4}{deco}:x=(w-text_w)/2:y={y}:fix_bounds=1")
 
 
@@ -271,7 +278,7 @@ def _cut(shot: Shot, workdir: str, idx: int) -> str:
 
 
 def _finish(shot: Shot, raw: str, aspect: str, out_path: str, workdir: str, idx: int,
-            look: Look, match: list[str]) -> None:
+            look: Look, match: list[str], brand: Brand | None = None) -> None:
     out_w, out_h = SIZES[aspect]
     dur = shot.duration
 
@@ -290,7 +297,7 @@ def _finish(shot: Shot, raw: str, aspect: str, out_path: str, workdir: str, idx:
     chain.append(f"fps={FPS}")
     chain.extend(looks.grade_filters(look.grade))
     if shot.text:
-        tf = text_filter(shot.text, out_w, out_h, shot.text_pos, workdir, f"text{idx}", look.text_style)
+        tf = text_filter(shot.text, out_w, out_h, shot.text_pos, workdir, f"text{idx}", look.text_style, brand)
         if tf:
             chain.append(tf)
     chain.append("format=yuv420p")
@@ -326,16 +333,17 @@ def _has_audio_stream(path: str) -> bool:
     return bool(out.strip())
 
 
-def _with_handles(shots: list[Shot], look: Look) -> tuple[list[Shot], float]:
+def _with_handles(shots: list[Shot], look: Look, card_after: bool = False) -> tuple[list[Shot], float]:
     """For crossfades/dips each join overlaps two shots. Borrow that overlap
     from footage just after each cut (when the file has it) so the reel keeps
-    its length and every shot still reaches its chosen end point."""
-    if look.transition == "cut" or len(shots) < 2:
+    its length and every shot still reaches its chosen end point. With an end
+    card the last shot also joins onto something, so it gets a handle too."""
+    if look.transition == "cut" or len(shots) + int(card_after) < 2:
         return shots, 0.0
     t = min(look.transition_s, 0.45 * min(s.duration for s in shots))
     out = []
     for i, s in enumerate(shots):
-        ext = min(t, max(0.0, s.tail_s)) if i < len(shots) - 1 else 0.0
+        ext = min(t, max(0.0, s.tail_s)) if i < len(shots) - 1 or card_after else 0.0
         out.append(replace(s, end_s=s.end_s + ext) if ext > 0 else s)
     return out, t
 
@@ -380,15 +388,16 @@ def _keeps_sound(s: Shot) -> bool:
 def render_reel(shots: list[Shot], aspect: str, out_path: str,
                 on_progress: Callable[[float, str], None] | None = None,
                 look: Look | None = None, music: MusicBed | None = None,
-                captions: CaptionJob | None = None) -> float:
-    """Render all shots and join them, optionally over music. Returns the
-    duration in seconds."""
+                captions: CaptionJob | None = None, brand: Brand | None = None) -> float:
+    """Render all shots and join them, optionally over music, with captions
+    and the client's branding. Returns the duration in seconds."""
     if not shots:
         raise MediaError("This reel has no shots. Add some to the plan first.")
     if aspect not in SIZES:
         raise MediaError(f"Unknown format {aspect}.")
     look = look or Look()
-    shots, t = _with_handles(shots, look)
+    card = bool(brand and brand.has_end_card)
+    shots, t = _with_handles(shots, look, card_after=card)
     steps = 2 * len(shots) + 1
     workdir = tempfile.mkdtemp(prefix="reel-")
     try:
@@ -411,40 +420,75 @@ def render_reel(shots: list[Shot], aspect: str, out_path: str,
             if on_progress:
                 on_progress((len(shots) + i) / steps, f"Making shot {i + 1} of {len(shots)}")
             part = os.path.join(workdir, f"shot{i:03d}.mp4")
-            _finish(s, raws[i], aspect, part, workdir, i, look, matches[i])
+            _finish(s, raws[i], aspect, part, workdir, i, look, matches[i], brand)
             parts.append(part)
             durations.append(_duration(part) or s.duration)
+        out_w, out_h = SIZES[aspect]
+        card_s = 0.0
+        if brand and card:
+            part = os.path.join(workdir, "endcard.mp4")
+            brands.end_card(brand, out_w, out_h, FPS, AUDIO_RATE, part, workdir)
+            card_s = _duration(part) or brand.end_s
+            parts.append(part)
+            durations.append(card_s)
         if on_progress:
             on_progress((steps - 1) / steps, "Joining shots and levelling sound")
         joined = os.path.join(workdir, "joined.mp4")
         _join(parts, durations, look, t, joined, workdir)
+        dur = _duration(joined)
+
+        # Final pass: watermark → captions (video), music or levelling (audio).
+        inputs = ["-i", joined]
+        graph: list[str] = []
+        v = "[0:v]"
+        n_in = 1
+        if music:
+            inputs += ["-stream_loop", "-1", "-i", music.src]
+            n_in += 1
+            graph.append(mix_graph(music, dur))
+        else:
+            graph.append("[0:a]loudnorm=I=-14:TP=-1.5:LRA=11[aout]")
+
+        if brand and brand.watermark and brand.logo:
+            logo = brands.prepare_logo(brand.logo, round(out_w * brand.scale), brand.opacity,
+                                       os.path.join(workdir, "logo.png"))
+            inputs += ["-i", logo]
+            x, y = brands.logo_xy(brand.position, out_w, out_h)
+            # Not on the end card: it has the logo big in the middle.
+            until = f":enable='lt(t,{dur - card_s:.3f})'" if card_s else ""
+            graph.append(f"{v}[{n_in}:v]overlay=x={x}:y={y}{until}[vl]")
+            n_in += 1
+            v = "[vl]"
 
         # Captions: place each shot's words on the reel clock (crossfades
-        # overlap shots by t), then burn them in during the final pass.
-        video_args = ["-c:v", "copy"]
+        # overlap shots by t), then burn them in.
         if captions:
             spans, start = [], 0.0
             for i, s in enumerate(shots):
                 spans.append(caps.Span(s.asset_id, s.start_s, s.end_s, start, _keeps_sound(s)))
-                start += durations[i] - (t if i < len(shots) - 1 else 0.0)
+                start += durations[i] - (t if i < len(parts) - 1 else 0.0)
             captions.lines = caps.group_lines(caps.reel_words(spans, captions.transcripts),
-                                              max_chars=18 if SIZES[aspect][0] < SIZES[aspect][1] else 30)
+                                              max_chars=18 if out_w < out_h else 30)
             if captions.lines:
                 ass = os.path.join(workdir, "captions.ass")
+                family, bold = brands.font_family(brand.font) if brand else ("DejaVu Sans", True)
                 with open(ass, "w", encoding="utf-8") as fh:
-                    fh.write(caps.to_ass(captions.lines, captions.style, *SIZES[aspect]))
-                video_args = ["-vf", f"subtitles=filename={ass}", "-c:v", "libx264", "-preset", "medium",
-                              "-crf", "18", "-profile:v", "high", "-pix_fmt", "yuv420p"]
-        if music:
-            dur = _duration(joined)
-            _run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", joined, "-stream_loop", "-1", "-i", music.src,
-                  "-filter_complex", mix_graph(music, dur), "-map", "0:v", "-map", "[aout]", *video_args,
-                  "-c:a", "aac", "-b:a", "192k", "-ar", str(AUDIO_RATE), "-t", f"{dur:.3f}",
-                  "-movflags", "+faststart", out_path], "Adding the music")
+                    fh.write(caps.to_ass(captions.lines, captions.style, out_w, out_h, font=family, bold=bold,
+                                         primary=brand.primary if brand else None,
+                                         accent=brand.accent if brand else None))
+                fonts = f":fontsdir={brands.FONTS_DIR}" if brand and os.path.isdir(brands.FONTS_DIR) else ""
+                graph.append(f"{v}subtitles=filename={ass}{fonts}[vs]")
+                v = "[vs]"
+
+        if v == "[0:v]":
+            video = ["-map", "0:v", "-c:v", "copy"]
         else:
-            _run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", joined, *video_args,
-                  "-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "192k", "-ar", str(AUDIO_RATE),
-                  "-movflags", "+faststart", out_path], "Levelling sound")
+            video = ["-map", v, "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-profile:v", "high",
+                     "-pix_fmt", "yuv420p"]
+        _run(["ffmpeg", "-nostdin", "-y", "-v", "error", *inputs, "-filter_complex", ";".join(graph),
+              *video, "-map", "[aout]", "-c:a", "aac", "-b:a", "192k", "-ar", str(AUDIO_RATE),
+              "-t", f"{dur:.3f}", "-movflags", "+faststart", out_path],
+             "Adding the music" if music else "Levelling sound")
         return _duration(out_path)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)

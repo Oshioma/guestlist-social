@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .brand import ass_colour, text_on
 from .media import MediaError
 
 MODEL_NAME = os.environ.get("VIDEO_WHISPER_MODEL", "small")
@@ -181,14 +182,23 @@ def _esc(text: str) -> str:
     return text.replace("\\", "").replace("{", "(").replace("}", ")").replace("\n", " ")
 
 
-def to_ass(lines: list[Line], style: str, width: int, height: int) -> str:
+def to_ass(lines: list[Line], style: str, width: int, height: int, font: str = "DejaVu Sans",
+           bold: bool = True, primary: str | None = None, accent: str | None = None) -> str:
+    """ASS subtitles. `primary` (#RRGGBB) colours the box of "boxed"
+    captions, `accent` the highlighted word of "karaoke"; defaults are a
+    dark box and yellow."""
     portrait = width < height
     size = int(width * (0.075 if portrait else 0.05))
     margin_v = int(height * 0.30)      # above the platform's caption/UI area and the closing text
     upper = style in ("bold", "karaoke")
     # ASS colours are &HAABBGGRR.
+    fore, hi = "&H00FFFFFF", ass_colour(accent) if accent else "&H0000E5FF"
+    edge = "&H00000000"   # outline colour; with BorderStyle 3 it paints the box
     if style == "boxed":
         border_style, outline, shadow, back = 3, max(6, size // 5), 0, "&H40000000"
+        if primary:
+            edge = ass_colour(primary, 0.1)
+            fore = ass_colour(text_on(primary))
     elif style == "minimal":
         size = int(size * 0.8)
         border_style, outline, shadow, back = 1, max(1, size // 22), max(1, size // 18), "&H80000000"
@@ -201,21 +211,22 @@ def to_ass(lines: list[Line], style: str, width: int, height: int) -> str:
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, "
         "Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, "
         "MarginL, MarginR, MarginV, Encoding\n"
-        f"Style: Cap,DejaVu Sans,{size},&H00FFFFFF,&H0000E5FF,&H00000000,{back},-1,0,0,0,100,100,0,0,"
-        f"{border_style},{outline},{shadow},2,{int(width * 0.08)},{int(width * 0.08)},{margin_v},1\n\n"
+        f"Style: Cap,{font},{size},{fore},{hi},{edge},{back},"
+        f"{-1 if bold else 0},0,0,0,100,100,0,0,{border_style},{outline},{shadow},2,"
+        f"{int(width * 0.08)},{int(width * 0.08)},{margin_v},1\n\n"
         "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
     events = []
     for ln in lines:
         words = [_esc(w.w.upper() if upper else w.w) for w in ln.words]
         if style == "karaoke":
-            # One event per word: the word being said is highlighted yellow.
+            # One event per word: the word being said is highlighted (accent colour).
             for i, w in enumerate(ln.words):
                 start = w.s if i else ln.start
                 end = ln.words[i + 1].s if i + 1 < len(ln.words) else ln.end
                 if end <= start:
                     continue
-                text = " ".join(f"{{\\c&H0000E5FF&}}{x}{{\\c&H00FFFFFF&}}" if j == i else x
+                text = " ".join(f"{{\\c{hi}&}}{x}{{\\c{fore}&}}" if j == i else x
                                 for j, x in enumerate(words))
                 events.append(f"Dialogue: 0,{_ts_ass(start)},{_ts_ass(end)},Cap,,0,0,0,,{text}")
         else:
