@@ -29,6 +29,15 @@ import {
   linkRepository,
   type RepositoryInfo,
 } from "@/lib/magic/server/github";
+import {
+  createHostingProject,
+  deployLatest,
+  detachHosting,
+  disconnectVercel,
+  getBuildLogs,
+  type DeploymentInfo,
+  type HostingInfo,
+} from "@/lib/magic/server/vercel";
 import { detectDnsProvider, type DnsDetection } from "@/lib/magic/dns/detect";
 import { safeErrorMessage } from "@/lib/magic/redact";
 import type { OnboardingStepId } from "@/lib/magic/requirements";
@@ -341,5 +350,58 @@ export async function detachRepositoryAction(projectId: string): Promise<Result<
     await detachRepository(actor, String(projectId));
     revalidatePath(`/magic/projects/${projectId}/infrastructure`);
     return true as const;
+  });
+}
+
+// ── Vercel (Stage 4) ────────────────────────────────────────────────────────
+
+/** Stop Magic using one Vercel installation. Websites keep running. */
+export async function disconnectVercelAction(formData: FormData): Promise<void> {
+  const ctx = await getMagicContextForAction();
+  if (!ctx) redirect("/magic/sign-in?next=/magic/connect");
+  const connectionId = String(formData.get("connectionId") ?? "");
+  if (ctx.canWrite && /^[0-9a-f-]{36}$/i.test(connectionId)) await disconnectVercel(ctx.accountId, ctx.user.id, connectionId);
+  revalidatePath("/magic/connect");
+  redirect("/magic/connect?vercel=disconnected");
+}
+
+export async function createHostingAction(projectId: string, connectionId?: string): Promise<Result<HostingInfo>> {
+  return withActor(async (actor, ctx) => {
+    if (!(await checkRateLimits([{ key: `magic-hosting-create:${ctx.accountId}`, limit: 10, windowSeconds: 3600 }]))) {
+      throw new MagicError("limit_reached", "Too many hosting set-ups in the last hour. Please wait a little.");
+    }
+    const id = connectionId && /^[0-9a-f-]{36}$/i.test(connectionId) ? connectionId : undefined;
+    const hosting = await createHostingProject(actor, String(projectId), { connectionId: id });
+    revalidatePath(`/magic/projects/${projectId}`, "layout");
+    return hosting;
+  });
+}
+
+export async function deployLatestAction(projectId: string): Promise<Result<DeploymentInfo>> {
+  return withActor(async (actor, ctx) => {
+    if (!(await checkRateLimits([{ key: `magic-deploy:${ctx.accountId}`, limit: 20, windowSeconds: 3600 }]))) {
+      throw new MagicError("limit_reached", "Too many deployments in the last hour. Please wait a little.");
+    }
+    const d = await deployLatest(actor, String(projectId));
+    revalidatePath(`/magic/projects/${projectId}`, "layout");
+    return d;
+  });
+}
+
+export async function detachHostingAction(projectId: string): Promise<Result<true>> {
+  return withActor(async (actor) => {
+    await detachHosting(actor, String(projectId));
+    revalidatePath(`/magic/projects/${projectId}`, "layout");
+    return true as const;
+  });
+}
+
+export async function buildLogsAction(projectId: string, deploymentId: string): Promise<Result<{ state: string; lines: string[] }>> {
+  return withActor(async (actor, ctx) => {
+    if (!(await checkRateLimits([{ key: `magic-logs:${ctx.user.id}`, limit: 30, windowSeconds: 600 }]))) {
+      throw new MagicError("limit_reached", "Please wait a minute before loading more logs.");
+    }
+    const r = await getBuildLogs(actor, String(projectId), String(deploymentId).slice(0, 80));
+    return { state: r.state, lines: r.lines };
   });
 }

@@ -1,5 +1,6 @@
 // Magic Setup MCP tools: Stage 2 onboarding, projects and DNS detection;
-// Stage 3 GitHub (connections, repository).
+// Stage 3 GitHub (connections, repository); Stage 4 Vercel (hosting,
+// deployments, build logs).
 //
 // Each tool is a thin adapter over the same service functions the website
 // uses (lib/magic/server/projects.ts), so Claude and the dashboard share one
@@ -36,6 +37,7 @@ import {
   type ProjectRow,
 } from "../server/projects";
 import { createProjectRepository, getProjectRepository, githubStatus } from "../server/github";
+import { createHostingProject, deployLatest, getBuildLogs, getProjectHosting, vercelStatus, type DeploymentInfo } from "../server/vercel";
 import { MAGIC_MCP_LIVE_STAGE, MAGIC_TOOLS } from "./catalog";
 import { ToolError, type ToolDef, type ToolOutput } from "./jsonrpc";
 
@@ -414,8 +416,8 @@ const planSetup: Tool = {
       `Setup plan for ${p.name} (${plan.templateLabel}):`,
       ...plan.summary.map((s) => `• ${s}`),
       ...(plan.costNotes.length ? ["Costs:", ...plan.costNotes.map((c) => `• ${c}`)] : []),
-      "Available now: once GitHub is connected (magic_check_connections), magic_create_repository creates the private code repository with the starter website. " +
-        "Hosting, database and email setup arrive in later stages of Magic Setup. The user can review the plan at " +
+      "Available now: once GitHub is connected (magic_check_connections), magic_create_repository creates the private code repository with the starter website; " +
+        "once Vercel is connected, magic_create_hosting puts it online. Database and email setup arrive in later stages of Magic Setup. The user can review the plan at " +
         `${ctx.origin}/magic/projects/${p.id}.`,
     ].join("\n");
     return { text, data: { ready: true, project: projectSummary(p, ctx.origin), plan, liveStage: MAGIC_MCP_LIVE_STAGE } };
@@ -467,10 +469,16 @@ const checkConnections: Tool = {
       lines.push(`• GitHub: connected as ${gh.login}.${active.length ? ` Can create repositories in: ${active.join(", ")}.` : ""}`);
       if (gh.problem) lines.push(`  ${gh.problem} Fix it at ${connectUrl}`);
     }
-    for (const p of ["vercel", "supabase", "resend"] as const) {
+    const vc = await vercelStatus(ctx.actor.accountId);
+    if (!vc.available) lines.push("• Vercel: not switched on in Magic Setup yet.");
+    else if (!vc.connections.length) lines.push(`• Vercel: not connected. Connect at ${connectUrl}`);
+    else
+      for (const c of vc.connections)
+        lines.push(`• Vercel (${c.name ?? "account"}${c.kind === "team" ? ", team" : ""}): ${c.status === "connected" ? "connected" : `needs attention: ${c.problem ?? c.status}. Fix it at ${connectUrl}`}`);
+    for (const p of ["supabase", "resend"] as const) {
       lines.push(`• ${getProviderInfo(p)?.name ?? p}: ${providerActivation(p).status === "available" ? "available to connect" : "connecting opens in a later stage"}.`);
     }
-    return { text: lines.join("\n"), data: { github: gh, connectUrl } };
+    return { text: lines.join("\n"), data: { github: gh, vercel: vc, connectUrl } };
   },
 };
 
@@ -532,6 +540,128 @@ const createRepositoryTool: Tool = {
   },
 };
 
+// ── Stage 4: Vercel ─────────────────────────────────────────────────────────
+
+const STATE_WORDS: Record<string, string> = { queued: "waiting to start", building: "publishing", ready: "live", error: "failed", canceled: "cancelled" };
+
+function deploymentLine(d: DeploymentInfo) {
+  return `${d.target === "production" ? "Live website" : "Preview"}: ${STATE_WORDS[d.state] ?? d.state}${d.commitMessage ? ` · “${d.commitMessage}”` : ""}${d.createdAt ? ` · ${d.createdAt.slice(0, 16).replace("T", " ")} UTC` : ""}${d.error ? ` · ${d.error}` : ""}`;
+}
+
+const getInfrastructureTool: Tool = {
+  name: "magic_get_infrastructure",
+  title: "Website infrastructure",
+  description: "List the website's repository (GitHub), hosting (Vercel), live address and latest deployment. Read-only.",
+  input: z.object({ projectId }),
+  scope: "magic:read",
+  readOnly: true,
+  openWorld: true,
+  timeoutMs: 25_000,
+  handler: async (args: { projectId: string }, ctx) => {
+    const [repo, hosting] = await Promise.all([
+      getProjectRepository(ctx.actor, args.projectId).catch(() => null),
+      getProjectHosting(ctx.actor, args.projectId, { live: true }).catch(() => null),
+    ]);
+    const latest = hosting?.deployments?.[0];
+    const text = [
+      repo ? `• Code: GitHub ${repo.fullName} (${repo.status})` : "• Code: no GitHub repository yet (magic_create_repository).",
+      hosting ? `• Hosting: Vercel project ${hosting.name}${hosting.accountName ? ` (${hosting.accountName})` : ""}` : "• Hosting: not on Vercel yet (magic_create_hosting).",
+      hosting?.liveUrl ? `• Live at ${hosting.liveUrl}` : null,
+      latest ? `• ${deploymentLine(latest)}` : null,
+      hosting?.problem ? `• Problem: ${hosting.problem}` : null,
+      "• Database (Supabase) and email (Resend): later stages of Magic Setup.",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    return { text, data: { repository: repo, hosting } };
+  },
+};
+
+const createHostingTool: Tool = {
+  name: "magic_create_hosting",
+  title: "Put the website on Vercel",
+  description:
+    "Create the website's Vercel project in the user's own Vercel account, link it to its GitHub repository and start the first deployment. Free on Vercel's Hobby plan, which is for personal, non-commercial sites; business sites need Vercel Pro, so tell the user that and ask before calling. Needs Vercel's GitHub app installed on the repository owner (the result says if it isn't). Safe to call again.",
+  input: z.object({ projectId }),
+  scope: "magic:write",
+  readOnly: false,
+  openWorld: true,
+  timeoutMs: 55_000,
+  handler: async (args: { projectId: string }, ctx) => {
+    if (!(await checkRateLimit(`magic-hosting-create:${ctx.actor.accountId}`, 10, 3600))) {
+      throw new ToolError("Too many hosting set-ups in the last hour. Try again later.");
+    }
+    const h = await createHostingProject(ctx.actor, args.projectId);
+    return {
+      text: `${h.created ? "Created" : "Already set up:"} Vercel project ${h.name}. The first deployment has started; it usually takes a minute or two. Check with magic_get_deployment_status.${h.dashboardUrl ? `\nVercel: ${h.dashboardUrl}` : ""}`,
+      data: { hosting: h },
+    };
+  },
+};
+
+const getDeploymentStatusTool: Tool = {
+  name: "magic_get_deployment_status",
+  title: "Deployment status",
+  description: "Whether the website is live, its address, and its five most recent deployments. Read-only.",
+  input: z.object({ projectId }),
+  scope: "magic:read",
+  readOnly: true,
+  openWorld: true,
+  timeoutMs: 25_000,
+  handler: async (args: { projectId: string }, ctx) => {
+    const hosting = await getProjectHosting(ctx.actor, args.projectId, { live: true });
+    if (!hosting) return { text: "This website isn't on Vercel yet. Use magic_create_hosting (after the user agrees).", data: { hosting: null } };
+    const deps = (hosting.deployments ?? []).slice(0, 5);
+    const text = [
+      hosting.liveUrl ? `Live at ${hosting.liveUrl}` : "Not live yet.",
+      ...deps.map((d) => `• ${deploymentLine(d)}`),
+      deps.some((d) => d.state === "error") ? "A deployment failed: magic_get_build_logs shows why." : null,
+      hosting.problem ? `Problem: ${hosting.problem}` : null,
+    ]
+      .filter(Boolean)
+      .join("\n");
+    return { text, data: { liveUrl: hosting.liveUrl, deployments: deps } };
+  },
+};
+
+const deployTool: Tool = {
+  name: "magic_deploy",
+  title: "Publish the latest code",
+  description:
+    "Publish the latest commit on the website's main branch to the live website (a Vercel production deployment). Pushing to main normally does this automatically; use this to retry or force a fresh publish. Ask the user first.",
+  input: z.object({ projectId }),
+  scope: "magic:write",
+  readOnly: false,
+  openWorld: true,
+  timeoutMs: 30_000,
+  handler: async (args: { projectId: string }, ctx) => {
+    if (!(await checkRateLimit(`magic-deploy:${ctx.actor.accountId}`, 20, 3600))) {
+      throw new ToolError("Too many deployments in the last hour. Try again later.");
+    }
+    const d = await deployLatest(ctx.actor, args.projectId);
+    return { text: `Publishing started (${STATE_WORDS[d.state] ?? d.state}). It usually takes a minute or two; check with magic_get_deployment_status.`, data: { deployment: d } };
+  },
+};
+
+const getBuildLogsTool: Tool = {
+  name: "magic_get_build_logs",
+  title: "Build log",
+  description: "The build log of the website's latest deployment (or a given one), with secrets removed. Use it to work out why a deployment failed. Read-only.",
+  input: z.object({ projectId, deploymentId: z.string().regex(/^dpl_[A-Za-z0-9]+$/).optional().describe("From magic_get_deployment_status; defaults to the latest.") }),
+  scope: "magic:read",
+  readOnly: true,
+  openWorld: true,
+  timeoutMs: 25_000,
+  handler: async (args: { projectId: string; deploymentId?: string }, ctx) => {
+    const r = await getBuildLogs(ctx.actor, args.projectId, args.deploymentId);
+    const tail = r.lines.slice(-120);
+    return {
+      text: `Deployment ${r.deploymentId}: ${STATE_WORDS[r.state] ?? r.state}.\n${tail.length ? tail.join("\n") : "(no build output yet)"}`,
+      data: { deploymentId: r.deploymentId, state: r.state, lines: tail },
+    };
+  },
+};
+
 const IMPLEMENTED: Tool[] = [
   magicStart,
   getOnboardingStatus,
@@ -548,6 +678,11 @@ const IMPLEMENTED: Tool[] = [
   checkConnections,
   getRepositoryTool,
   createRepositoryTool,
+  getInfrastructureTool,
+  createHostingTool,
+  getDeploymentStatusTool,
+  deployTool,
+  getBuildLogsTool,
 ];
 
 /** Tools Claude sees: implemented AND live at the current stage per the catalogue. */

@@ -35,15 +35,15 @@ const REQUIREMENTS: Record<MagicProviderId, Requirement> = {
     implemented: true,
   },
   vercel: {
-    env: ["MAGIC_VERCEL_INTEGRATION_SLUG", "MAGIC_VERCEL_CLIENT_ID", "MAGIC_VERCEL_CLIENT_SECRET"],
+    env: ["MAGIC_VERCEL_INTEGRATION_SLUG", "MAGIC_VERCEL_CLIENT_ID", "MAGIC_VERCEL_CLIENT_SECRET", "MAGIC_ENCRYPTION_KEY"],
     steps: [
-      "Create a Vercel Integration (Integrations Console) of type “connectable account”.",
-      "Redirect URL: https://guestlistsocial.com/api/magic/oauth/vercel/callback.",
-      "Scopes: Projects, Deployments, Domains, Environment variables (read-write), Teams (read).",
-      "Submit it so it can be installed by link (vercel.com/integrations/<slug>/new). A Marketplace listing is not required.",
-      "Copy the slug, client ID and client secret into Vercel env.",
+      "In Vercel: Integrations Console → Create. Name “Magic Setup”, URL slug e.g. magic-setup. Add the EULA and privacy policy links, logo and short description Vercel asks for.",
+      "Redirect URL: https://guestlistsocial.com/api/magic/oauth/vercel/callback. Configuration URL: https://guestlistsocial.com/magic/connect.",
+      "API scopes (read/write unless noted): Projects, Deployments, Project Environment Variables (all variables, i.e. global-project-env-vars), Domains (needed in Stage 7; asking now avoids re-approval later), Teams (read), User (read), Integration configuration (read).",
+      "Webhook URL: https://guestlistsocial.com/api/magic/webhooks/vercel. Events: deployment.created, deployment.succeeded, deployment.error, deployment.canceled, project.removed, integration-configuration.removed. (Signed with the client secret, so there is no separate webhook secret.)",
+      "Submit the integration (it doesn't need a Marketplace listing; it installs by link). Copy the slug, client ID and client secret into Vercel env (Production) and redeploy.",
     ],
-    implemented: false,
+    implemented: true,
   },
   supabase: {
     env: ["MAGIC_SUPABASE_OAUTH_CLIENT_ID", "MAGIC_SUPABASE_OAUTH_CLIENT_SECRET"],

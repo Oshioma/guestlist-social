@@ -48,6 +48,7 @@ export const MAGIC_TOOLS: readonly MagicToolInfo[] = [
   // Development — "Magic Deploy"
   t("magic_get_repository", "Development", 3, "read", "The website's GitHub repository and recent commits."),
   t("magic_create_repository", "Development", 3, "write", "Create the website's private GitHub repository with the starter code and project docs."),
+  t("magic_create_hosting", "Development", 4, "write", "Put the website on Vercel: create the project linked to its GitHub repository and publish it."),
   t("magic_get_deployment_status", "Development", 4, "read", "Latest deployments and whether the website is live."),
   t("magic_deploy", "Development", 4, "write", "Deploy the latest code."),
   t("magic_get_build_logs", "Development", 4, "read", "Build logs for a deployment (secrets redacted)."),
@@ -105,4 +106,4 @@ export function toolsAvailableAtStage(stage: number): MagicToolInfo[] {
 }
 
 /** Current build stage of the MCP server. Bumped as stages ship. */
-export const MAGIC_MCP_LIVE_STAGE = 3;
+export const MAGIC_MCP_LIVE_STAGE = 4;

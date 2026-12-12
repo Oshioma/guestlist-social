@@ -1,8 +1,12 @@
 // GET /api/magic/oauth/:provider/callback: GitHub returns here after the
 // user authorises Magic's app, or after installing it / changing which
-// repositories it can use.
+// repositories it can use. Vercel returns here after the Integration is
+// installed on a personal account or team.
 //
-// Security rules:
+// Security rules (both providers):
+//   * Vercel: the install code is exchanged only with a valid state this user
+//     created. Installs started from Vercel's marketplace carry no state; they
+//     are never bound to an account (the user is asked to start from Magic).
 //   * A `code` is only exchanged with a valid, unused state that this signed-in
 //     user created (with its PKCE verifier). GitHub doesn't document passing
 //     `state` through the install flow, so an install return without a valid
@@ -16,21 +20,26 @@ import { githubConfig } from "@/lib/magic/providers/github/config";
 import { exchangeCode, installUrl } from "@/lib/magic/providers/github/oauth";
 import { consumeOAuthState, createOAuthState } from "@/lib/magic/server/oauth-states";
 import { getGithubConnection, saveGithubAuthorisation, syncInstallations } from "@/lib/magic/server/github";
+import { vercelConfig } from "@/lib/magic/providers/vercel/config";
+import { exchangeInstallCode } from "@/lib/magic/providers/vercel/oauth";
+import { saveVercelInstallation } from "@/lib/magic/server/vercel";
+import { MagicError } from "@/lib/magic/server/projects";
+import type { MagicContext } from "@/lib/magic/server/context";
 import { audit } from "@/lib/magic/server/audit";
 import { safeErrorMessage } from "@/lib/magic/redact";
 import { requestOrigin } from "@/lib/magic/mcp/http";
 
 export const dynamic = "force-dynamic";
 
-function back(origin: string, returnTo: string, flag: string) {
+function back(origin: string, returnTo: string, flag: string, provider = "github") {
   const u = new URL(returnTo, origin);
-  u.searchParams.set("github", flag);
+  u.searchParams.set(provider, flag);
   return NextResponse.redirect(u, { status: 303 });
 }
 
 export async function GET(req: Request, { params }: { params: Promise<{ provider: string }> }) {
   const { provider } = await params;
-  if (provider !== "github") return new NextResponse("Not found", { status: 404 });
+  if (provider !== "github" && provider !== "vercel") return new NextResponse("Not found", { status: 404 });
   const origin = requestOrigin(req);
   const q = new URL(req.url).searchParams;
   const fallback = "/magic/connect";
@@ -39,6 +48,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ provider
   if (!ctx) {
     return NextResponse.redirect(new URL(`/magic/sign-in?next=${encodeURIComponent("/magic/connect")}`, origin), { status: 303 });
   }
+  if (provider === "vercel") return vercelCallback(ctx, origin, q);
   const cfg = githubConfig();
   if (!cfg) return back(origin, fallback, "unavailable");
 
@@ -101,5 +111,39 @@ export async function GET(req: Request, { params }: { params: Promise<{ provider
       details: { reason: safeErrorMessage(e) },
     });
     return back(origin, consumed?.returnTo ?? fallback, "error");
+  }
+}
+
+async function vercelCallback(ctx: MagicContext, origin: string, q: URLSearchParams) {
+  const fallback = "/magic/connect";
+  const cfg = vercelConfig();
+  if (!cfg) return back(origin, fallback, "unavailable", "vercel");
+  const state = q.get("state");
+  const consumed = state ? await consumeOAuthState({ state, accountId: ctx.accountId, userId: ctx.user.id, provider: "vercel" }) : null;
+  const returnTo = consumed?.returnTo ?? fallback;
+  if (q.get("error")) return back(origin, returnTo, "denied", "vercel");
+  // No (valid) state: started outside Magic, or expired. Never exchange the code.
+  if (!consumed || consumed.mode !== "install") return back(origin, fallback, state ? "expired" : "start_here", "vercel");
+  const code = q.get("code");
+  if (!code || code.length > 200) return back(origin, returnTo, "error", "vercel");
+  try {
+    const installation = await exchangeInstallCode(cfg, { code, redirectUri: `${origin}/api/magic/oauth/vercel/callback` });
+    // The redirect's configurationId/teamId must agree with what Vercel's token endpoint says.
+    const cfgId = q.get("configurationId");
+    if (cfgId && cfgId !== installation.installationId) throw new Error("configuration mismatch");
+    await saveVercelInstallation({ accountId: ctx.accountId, userId: ctx.user.id, installation });
+    return back(origin, returnTo, "connected", "vercel");
+  } catch (e) {
+    console.error("magic vercel callback failed:", safeErrorMessage(e));
+    await audit({
+      accountId: ctx.accountId,
+      actorType: "user",
+      actorUserId: ctx.user.id,
+      action: "vercel.connect_failed",
+      outcome: "failure",
+      summary: "Connecting Vercel failed",
+      details: { reason: safeErrorMessage(e) },
+    });
+    return back(origin, returnTo, e instanceof MagicError && /another Magic workspace/.test(e.message) ? "taken" : "error", "vercel");
   }
 }

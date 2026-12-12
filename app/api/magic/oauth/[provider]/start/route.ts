@@ -1,31 +1,36 @@
 // GET /api/magic/oauth/:provider/start: begin connecting a provider account.
 //
-// GitHub only (Stage 3); other providers 404 until their stage ships.
-//   ?mode=install   → GitHub App install / "manage repository access" page
-//   (default)       → GitHub user authorisation with PKCE (S256)
-// The caller must be signed in to Magic with write access. State is single
-// use, short-lived and bound to the user + account.
+//   github            → GitHub user authorisation with PKCE (S256)
+//   github?mode=install → GitHub App install / "manage repository access"
+//   vercel            → Vercel Integration install (personal account or team)
+// Other providers 404 until their stage ships. The caller must be signed in
+// to Magic with write access. State is single use, short-lived and bound to
+// the user + account.
 
 import { NextResponse } from "next/server";
 import { getMagicContextForAction } from "@/lib/magic/server/context";
 import { checkRateLimits } from "@/lib/auth/rate-limit";
 import { githubConfig } from "@/lib/magic/providers/github/config";
 import { authorizeUrl, installUrl } from "@/lib/magic/providers/github/oauth";
+import { vercelConfig } from "@/lib/magic/providers/vercel/config";
+import { vercelInstallUrl } from "@/lib/magic/providers/vercel/oauth";
 import { createOAuthState, safeReturnTo } from "@/lib/magic/server/oauth-states";
 import { encryptionConfigured, pkceChallenge, randomToken } from "@/lib/magic/crypto";
 import { requestOrigin } from "@/lib/magic/mcp/http";
 
 export const dynamic = "force-dynamic";
 
-function back(origin: string, returnTo: string, flag: string) {
+const PROVIDERS = new Set(["github", "vercel"]);
+
+function back(origin: string, returnTo: string, provider: string, flag: string) {
   const u = new URL(returnTo, origin);
-  u.searchParams.set("github", flag);
+  u.searchParams.set(provider, flag);
   return NextResponse.redirect(u, { status: 303 });
 }
 
 export async function GET(req: Request, { params }: { params: Promise<{ provider: string }> }) {
   const { provider } = await params;
-  if (provider !== "github") return new NextResponse("Not found", { status: 404 });
+  if (!PROVIDERS.has(provider)) return new NextResponse("Not found", { status: 404 });
   const origin = requestOrigin(req);
   const url = new URL(req.url);
   const returnTo = safeReturnTo(url.searchParams.get("return_to"));
@@ -35,25 +40,34 @@ export async function GET(req: Request, { params }: { params: Promise<{ provider
     // Sign-in only returns to /magic pages, so come back to where Connect was pressed.
     return NextResponse.redirect(new URL(`/magic/sign-in?next=${encodeURIComponent(returnTo)}`, origin), { status: 303 });
   }
-  const cfg = githubConfig();
-  if (!cfg || !encryptionConfigured()) return back(origin, returnTo, "unavailable");
-  if (!ctx.canWrite) return back(origin, returnTo, "forbidden");
-  if (!(await checkRateLimits([{ key: `magic-github-start:${ctx.user.id}`, limit: 20, windowSeconds: 600 }]))) {
-    return back(origin, returnTo, "slow_down");
+  if (!ctx.canWrite) return back(origin, returnTo, provider, "forbidden");
+  if (!(await checkRateLimits([{ key: `magic-${provider}-start:${ctx.user.id}`, limit: 20, windowSeconds: 600 }]))) {
+    return back(origin, returnTo, provider, "slow_down");
   }
+  if (!encryptionConfigured()) return back(origin, returnTo, provider, "unavailable");
+  const base = { accountId: ctx.accountId, userId: ctx.user.id, provider, returnTo };
 
   try {
+    if (provider === "vercel") {
+      const cfg = vercelConfig();
+      if (!cfg) return back(origin, returnTo, provider, "unavailable");
+      const state = await createOAuthState({ ...base, mode: "install" });
+      return NextResponse.redirect(vercelInstallUrl(cfg, state), { status: 303 });
+    }
+
+    const cfg = githubConfig();
+    if (!cfg) return back(origin, returnTo, provider, "unavailable");
     if (url.searchParams.get("mode") === "install") {
-      const state = await createOAuthState({ accountId: ctx.accountId, userId: ctx.user.id, provider: "github", mode: "install", returnTo });
+      const state = await createOAuthState({ ...base, mode: "install" });
       return NextResponse.redirect(installUrl(cfg, state), { status: 303 });
     }
     const verifier = randomToken(48);
-    const state = await createOAuthState({ accountId: ctx.accountId, userId: ctx.user.id, provider: "github", mode: "authorize", verifier, returnTo });
+    const state = await createOAuthState({ ...base, mode: "authorize", verifier });
     return NextResponse.redirect(
       authorizeUrl(cfg, { redirectUri: `${origin}/api/magic/oauth/github/callback`, state, codeChallenge: pkceChallenge(verifier) }),
       { status: 303 }
     );
   } catch {
-    return back(origin, returnTo, "error");
+    return back(origin, returnTo, provider, "error");
   }
 }

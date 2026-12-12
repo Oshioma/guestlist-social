@@ -100,7 +100,17 @@ names. They can never create a connection or point a project at a new repo.
 The OAuth callback exchanges a `code` only together with a valid, unused state
 this signed-in user created; GitHub's install return (whose `state` passthrough
 is undocumented) only re-syncs with the token Magic already holds. Return paths
-are restricted to internal `/magic/` paths. Customer-supplied owner/repo names
+are restricted to internal `/magic/` paths.
+
+Vercel (Stage 4): `x-vercel-signature` (HMAC-SHA1, client secret) is checked
+before parsing; bodies over 2 MB are refused; event ids are stored once. Only
+projects/installations Magic already tracks are touched, deployments can't move
+from a final state back to "building", and `integration-configuration.removed`
+deletes Magic's tokens. The install callback exchanges a code only with a valid
+state; a Vercel installation can be bound to only one Magic account, so another
+workspace can never deploy into a customer's team. Environment-variable values
+go straight to Vercel (secrets as "sensitive") and are never stored, logged or
+returned; only names are recorded. Customer-supplied owner/repo names
 are validated and used only as path segments on the fixed `api.github.com` host
 (`redirect: "error"`).
 
@@ -108,7 +118,7 @@ are validated and used only as path segments on the fixed `api.github.com` host
 Postgres fixed-window limiter (`check_rate_limit`) on sign-up, sign-in and DNS
 lookups (web and MCP). Stage 2 adds: client registration 30/h per IP, token
 endpoint 120/min per IP, MCP 240 requests/min per grant, connection test 10/min
-per user. Provider calls get provider-aware backoff (GitHub: GET retries with backoff, rate-limit headers → `rate_limited` with a retry time; writes are never retried blindly). Stage 3 adds: GitHub connect 20 per 10 min per user, repository creation 10/h per account (web and MCP). The limiter
+per user. Provider calls get provider-aware backoff (GitHub: GET retries with backoff, rate-limit headers → `rate_limited` with a retry time; writes are never retried blindly). Stage 3 adds: GitHub connect 20 per 10 min per user, repository creation 10/h per account (web and MCP). Stage 4 adds: Vercel connect 20 per 10 min per user, hosting set-up 10/h and deployments 20/h per account, build logs 30 per 10 min per user. Vercel tokens are cached for their hour to stay clear of the token endpoint's 429s. The limiter
 fails open by design, so the per-grant limit is a safety valve, not a quota.
 
 ## Admin access
