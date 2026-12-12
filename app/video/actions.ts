@@ -8,6 +8,7 @@ import { getMemberAccess } from "@/lib/auth/permissions";
 import { pokeVideoWorker } from "@/lib/video/worker";
 import {
   ASPECTS,
+  CAPTION_STYLES,
   DERIVED_BUCKET,
   GRADES,
   MUSIC_BUCKET,
@@ -1166,6 +1167,167 @@ export async function saveReelMusic(input: z.input<typeof ReelMusicInput>): Prom
   const { error } = await supabase.from("video_reels").update({ settings }).eq("id", reelId);
   if (error) return { ok: false, error: error.message };
   await logFeedback({ project_id: reel.project_id, reel_id: reelId, action: "music_changed", detail: music });
+  await reelChanged(reelId, reel.project_id);
+  return { ok: true };
+}
+
+// ── Captions ───────────────────────────────────────────────────────────────
+
+const ProjectCaptionsInput = z.object({
+  projectId: z.string().uuid(),
+  enabled: z.boolean(),
+  style: z.enum(CAPTION_STYLES),
+});
+
+// Project-wide captions. Made reels that follow the project are marked to be
+// made again.
+export async function saveProjectCaptions(input: z.input<typeof ProjectCaptionsInput>): Promise<Result> {
+  await staff();
+  const parsed = ProjectCaptionsInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Check the captions settings" };
+  const { projectId, enabled, style } = parsed.data;
+  const supabase = await createClient();
+  const { data: p } = await supabase
+    .from("video_projects")
+    .select("id, captions, caption_style")
+    .eq("id", projectId)
+    .maybeSingle();
+  if (!p) return { ok: false, error: "Project not found" };
+  if (Boolean(p.captions) === enabled && p.caption_style === style) return { ok: true };
+  const { error } = await supabase
+    .from("video_projects")
+    .update({ captions: enabled, caption_style: style })
+    .eq("id", projectId);
+  if (error) return { ok: false, error: error.message };
+  const { data: reels } = await supabase
+    .from("video_reels")
+    .select("id, settings, rendered_version, status")
+    .eq("project_id", projectId);
+  for (const r of reels ?? []) {
+    const own = ((r.settings ?? {}) as { captions?: { enabled?: boolean; style?: string } }).captions ?? {};
+    // Follows the project's on/off, or is on by itself but uses the project's style.
+    const affected = own.enabled === undefined || (own.enabled === true && own.style === undefined);
+    if (affected && r.rendered_version != null && r.status !== "queued" && r.status !== "rendering") {
+      await reelChanged(r.id as string, projectId);
+    }
+  }
+  revalidatePath(`/video/projects/${projectId}`);
+  return { ok: true };
+}
+
+const ReelCaptionsInput = z.object({
+  reelId: z.string().uuid(),
+  enabled: z.boolean().nullable(), // null = as project
+  style: z.enum(CAPTION_STYLES).nullable(),
+});
+
+export async function saveReelCaptions(input: z.input<typeof ReelCaptionsInput>): Promise<Result> {
+  await staff();
+  const parsed = ReelCaptionsInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Check the captions settings" };
+  const { reelId, enabled, style } = parsed.data;
+  const supabase = await createClient();
+  const { data: reel } = await supabase
+    .from("video_reels")
+    .select("id, project_id, status, settings")
+    .eq("id", reelId)
+    .maybeSingle();
+  if (!reel) return { ok: false, error: "Reel not found" };
+  if (reel.status === "queued" || reel.status === "rendering") {
+    return { ok: false, error: "Wait for this reel to finish being made, then change the captions." };
+  }
+  const before = (reel.settings ?? {}) as Record<string, unknown>;
+  const captions: Record<string, unknown> = {};
+  if (enabled !== null) captions.enabled = enabled;
+  if (style !== null) captions.style = style;
+  if (JSON.stringify(before.captions ?? {}) === JSON.stringify(captions)) return { ok: true };
+  const settings: Record<string, unknown> = { ...before, captions };
+  if (Object.keys(captions).length === 0) delete settings.captions;
+  const { error } = await supabase.from("video_reels").update({ settings }).eq("id", reelId);
+  if (error) return { ok: false, error: error.message };
+  await reelChanged(reelId, reel.project_id);
+  return { ok: true };
+}
+
+type TWord = { w: string; s: number; e: number; p?: number };
+
+// Same rule as the worker's apply_correction: swap the words in that stretch
+// of the file for the corrected text, spread over the same time.
+function applyCorrection(words: TWord[], srcStart: number, srcEnd: number, text: string): TWord[] {
+  const mid = (w: TWord) => (Number(w.s) + Number(w.e)) / 2;
+  const inside = words.filter((w) => mid(w) >= srcStart - 1e-3 && mid(w) <= srcEnd + 1e-3);
+  if (inside.length === 0) return words;
+  const s0 = Number(inside[0].s);
+  const e0 = Number(inside[inside.length - 1].e);
+  const keep = words.filter((w) => !inside.includes(w));
+  const parts = text.split(/\s+/).filter(Boolean);
+  const step = (e0 - s0) / Math.max(1, parts.length);
+  const added = parts.map((t, i) => ({
+    w: t,
+    s: Math.round((s0 + i * step) * 1000) / 1000,
+    e: Math.round((s0 + (i + 1) * step) * 1000) / 1000,
+    p: 1,
+  }));
+  return [...keep, ...added].sort((a, b) => Number(a.s) - Number(b.s));
+}
+
+const CaptionFixInput = z.object({
+  reelId: z.string().uuid(),
+  edits: z
+    .array(z.object({ index: z.number().int().min(0), text: z.string().trim().max(200) }))
+    .min(1)
+    .max(200),
+});
+
+// Corrections are saved on the footage file's transcript, so they survive
+// trims and fix the same words in every reel that uses them.
+export async function fixCaptions(input: z.input<typeof CaptionFixInput>): Promise<Result> {
+  await staff();
+  const parsed = CaptionFixInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Check the captions" };
+  const { reelId, edits } = parsed.data;
+  const supabase = await createClient();
+  const { data: reel } = await supabase
+    .from("video_reels")
+    .select("id, project_id, status, settings")
+    .eq("id", reelId)
+    .maybeSingle();
+  if (!reel) return { ok: false, error: "Reel not found" };
+  if (reel.status === "queued" || reel.status === "rendering") {
+    return { ok: false, error: "Wait for this reel to finish being made, then fix the captions." };
+  }
+  const lines = (((reel.settings ?? {}) as { caption_lines?: unknown }).caption_lines ?? []) as {
+    text: string;
+    asset_id: string | null;
+    src_start: number;
+    src_end: number;
+  }[];
+  const byAsset = new Map<string, { srcStart: number; srcEnd: number; text: string }[]>();
+  for (const e of edits) {
+    const ln = lines[e.index];
+    if (!ln || !ln.asset_id || ln.text === e.text) continue;
+    const list = byAsset.get(ln.asset_id) ?? [];
+    list.push({ srcStart: Number(ln.src_start), srcEnd: Number(ln.src_end), text: e.text });
+    byAsset.set(ln.asset_id, list);
+  }
+  if (byAsset.size === 0) return { ok: true };
+
+  const { data: assets } = await supabase
+    .from("video_assets")
+    .select("id, project_id, transcript")
+    .in("id", [...byAsset.keys()])
+    .eq("project_id", reel.project_id);
+  for (const a of assets ?? []) {
+    const t = (a.transcript ?? {}) as { words?: TWord[] } & Record<string, unknown>;
+    let words = t.words ?? [];
+    for (const fix of byAsset.get(a.id as string) ?? []) words = applyCorrection(words, fix.srcStart, fix.srcEnd, fix.text);
+    const { error } = await supabase
+      .from("video_assets")
+      .update({ transcript: { ...t, words, edited_at: new Date().toISOString() } })
+      .eq("id", a.id);
+    if (error) return { ok: false, error: error.message };
+  }
+  await logFeedback({ project_id: reel.project_id, reel_id: reelId, action: "captions_fixed", detail: { count: edits.length } });
   await reelChanged(reelId, reel.project_id);
   return { ok: true };
 }

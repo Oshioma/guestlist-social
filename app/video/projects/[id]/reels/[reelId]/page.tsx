@@ -84,6 +84,7 @@ export default async function ReelEditorPage({ params }: { params: Promise<{ id:
         alternatives={alternatives}
         styleLook={styleLook}
         music={music}
+        projectCaptions={{ enabled: Boolean(project.captions), style: project.caption_style ?? "bold" }}
         renderJob={renderJob}
         editJob={editJob}
         editError={editFailed ? friendlyJobError(editFailed.error ?? "unknown error") : null}

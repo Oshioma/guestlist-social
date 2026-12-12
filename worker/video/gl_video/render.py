@@ -29,6 +29,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from . import captions as caps
 from . import look as looks
 from .look import Look
 from .media import MediaError, _ffmpeg_has_filter, _tonemap_chain
@@ -61,6 +62,7 @@ class Shot:
     text: str | None = None
     text_pos: str = "top"    # top | bottom
     tail_s: float = 0.0      # footage available after end_s (lets a crossfade keep the cut point)
+    asset_id: str = ""       # which footage file (for captions)
 
     @property
     def duration(self) -> float:
@@ -363,9 +365,22 @@ def _join(parts: list[str], durations: list[float], look: Look, t: float, out_pa
           "-ac", "2", out_path], "Joining shots")
 
 
+@dataclass
+class CaptionJob:
+    """Captions to burn in. `lines` is filled in by render_reel."""
+    transcripts: dict[str, dict]
+    style: str = "bold"
+    lines: list = field(default_factory=list)
+
+
+def _keeps_sound(s: Shot) -> bool:
+    return bool(s.has_audio and s.audio.get("keep", True) and float(s.audio.get("gain", 1.0)) > 0.05)
+
+
 def render_reel(shots: list[Shot], aspect: str, out_path: str,
                 on_progress: Callable[[float, str], None] | None = None,
-                look: Look | None = None, music: MusicBed | None = None) -> float:
+                look: Look | None = None, music: MusicBed | None = None,
+                captions: CaptionJob | None = None) -> float:
     """Render all shots and join them, optionally over music. Returns the
     duration in seconds."""
     if not shots:
@@ -403,14 +418,31 @@ def render_reel(shots: list[Shot], aspect: str, out_path: str,
             on_progress((steps - 1) / steps, "Joining shots and levelling sound")
         joined = os.path.join(workdir, "joined.mp4")
         _join(parts, durations, look, t, joined, workdir)
+
+        # Captions: place each shot's words on the reel clock (crossfades
+        # overlap shots by t), then burn them in during the final pass.
+        video_args = ["-c:v", "copy"]
+        if captions:
+            spans, start = [], 0.0
+            for i, s in enumerate(shots):
+                spans.append(caps.Span(s.asset_id, s.start_s, s.end_s, start, _keeps_sound(s)))
+                start += durations[i] - (t if i < len(shots) - 1 else 0.0)
+            captions.lines = caps.group_lines(caps.reel_words(spans, captions.transcripts),
+                                              max_chars=18 if SIZES[aspect][0] < SIZES[aspect][1] else 30)
+            if captions.lines:
+                ass = os.path.join(workdir, "captions.ass")
+                with open(ass, "w", encoding="utf-8") as fh:
+                    fh.write(caps.to_ass(captions.lines, captions.style, *SIZES[aspect]))
+                video_args = ["-vf", f"subtitles=filename={ass}", "-c:v", "libx264", "-preset", "medium",
+                              "-crf", "18", "-profile:v", "high", "-pix_fmt", "yuv420p"]
         if music:
             dur = _duration(joined)
             _run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", joined, "-stream_loop", "-1", "-i", music.src,
-                  "-filter_complex", mix_graph(music, dur), "-map", "0:v", "-map", "[aout]", "-c:v", "copy",
+                  "-filter_complex", mix_graph(music, dur), "-map", "0:v", "-map", "[aout]", *video_args,
                   "-c:a", "aac", "-b:a", "192k", "-ar", str(AUDIO_RATE), "-t", f"{dur:.3f}",
                   "-movflags", "+faststart", out_path], "Adding the music")
         else:
-            _run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", joined, "-c:v", "copy",
+            _run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", joined, *video_args,
                   "-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "192k", "-ar", str(AUDIO_RATE),
                   "-movflags", "+faststart", out_path], "Levelling sound")
         return _duration(out_path)

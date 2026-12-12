@@ -34,6 +34,12 @@ image = (
         "opencv-python-headless==5.1.0.95",
         "scenedetect==0.7.4",
         "anthropic==2.18.0",
+        "faster-whisper==1.2.1",
+    )
+    # Speech-to-text model for captions, baked into the image (no download per run).
+    .env({"HF_HOME": "/opt/hf", "VIDEO_WHISPER_MODEL": "small"})
+    .run_commands(
+        "python -c \"from faster_whisper import WhisperModel; WhisperModel('small', device='cpu', compute_type='int8')\""
     )
     .add_local_python_source("gl_video")
 )

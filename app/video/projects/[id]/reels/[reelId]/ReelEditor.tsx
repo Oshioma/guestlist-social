@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useState, useTransition } from "react";
 import {
+  CAPTION_STYLES,
+  CAPTION_STYLE_LABEL,
   FIX_LABEL,
   GRADES,
   GRADE_LABEL,
@@ -10,6 +12,7 @@ import {
   TRANSITIONS,
   TRANSITION_LABEL,
   formatDuration,
+  type CaptionStyle,
   type Grade,
   type ReelView,
   type SegmentView,
@@ -19,10 +22,12 @@ import {
 import {
   addShot,
   aiEditReel,
+  fixCaptions,
   moveShot,
   remakeReel,
   removeShot,
   replaceShot,
+  saveReelCaptions,
   saveReelLook,
   saveReelMusic,
   trimShot,
@@ -43,6 +48,7 @@ type Props = {
   alternatives: Alt[];
   styleLook: { name: string; grade: Grade; transition: Transition };
   music: MusicChoices;
+  projectCaptions: { enabled: boolean; style: CaptionStyle };
   renderJob: Job;
   editJob: Job;
   editError: string | null;
@@ -197,6 +203,7 @@ export default function ReelEditor(props: Props) {
 
       <LookPanel reel={reel} styleLook={props.styleLook} busy={busy} run={run} />
       <MusicPanel reel={reel} music={props.music} busy={busy} run={run} />
+      <CaptionsPanel reel={reel} project={props.projectCaptions} busy={busy} run={run} />
 
       {/* Shots */}
       <div className="space-y-2">
@@ -770,6 +777,104 @@ function LookPanel({
       <span className="text-xs text-zinc-500">
         Style: {styleLook.name}
       </span>
+    </div>
+  );
+}
+
+function CaptionsPanel({
+  reel,
+  project,
+  busy,
+  run,
+}: {
+  reel: ReelView;
+  project: { enabled: boolean; style: CaptionStyle };
+  busy: boolean;
+  run: Run;
+}) {
+  const own = reel.settings.captions ?? {};
+  const on = own.enabled ?? project.enabled;
+  const style = own.style ?? project.style;
+  const value = own.enabled === false ? "off" : own.enabled === true ? own.style ?? project.style : "";
+  const lines = reel.settings.caption_lines ?? [];
+  const saved = Object.fromEntries(lines.map((l, i) => [i, l.text])) as Record<number, string>;
+  // Unsaved corrections survive a refresh; tied to the made version they belong to.
+  const draft = useDraft<Record<number, string>>(`video-captions:${reel.id}:${reel.rendered_version ?? 0}`, saved);
+  const changed = lines.map((l, i) => ({ index: i, text: (draft.value[i] ?? l.text).trim() })).filter(
+    (e) => e.text !== lines[e.index].text
+  );
+  const select = "rounded-lg border border-zinc-200 bg-white px-2 py-1.5 text-sm disabled:opacity-50";
+
+  const choose = (v: string) => {
+    if (v === "") return run(() => saveReelCaptions({ reelId: reel.id, enabled: null, style: null }));
+    if (v === "off") return run(() => saveReelCaptions({ reelId: reel.id, enabled: false, style: null }));
+    return run(() => saveReelCaptions({ reelId: reel.id, enabled: true, style: v as CaptionStyle }));
+  };
+
+  return (
+    <div className="space-y-3 rounded-2xl border border-zinc-200 bg-white px-5 py-4">
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+        <span className="text-base font-semibold">Captions</span>
+        <select className={select} disabled={busy} value={value} onChange={(e) => choose(e.target.value)}>
+          <option value="">
+            As the project ({project.enabled ? CAPTION_STYLE_LABEL[project.style] : "off"})
+          </option>
+          <option value="off">Off</option>
+          {CAPTION_STYLES.map((s) => (
+            <option key={s} value={s}>
+              {CAPTION_STYLE_LABEL[s]}
+            </option>
+          ))}
+        </select>
+        {reel.captions_url && (
+          <a href={reel.captions_url} className="text-xs text-zinc-600 underline">
+            Download captions file (.srt)
+          </a>
+        )}
+      </div>
+      {on && lines.length === 0 && (
+        <p className="text-xs text-zinc-500">
+          {reel.settings.captions_used
+            ? "No speech was found in the shots that keep their sound."
+            : `Captions (${CAPTION_STYLE_LABEL[style]}) appear once the reel is made. You can fix any wrong words here then.`}
+        </p>
+      )}
+      {lines.length > 0 && (
+        <div className="space-y-2">
+          {draft.restored && <p className="text-xs text-amber-700">Restored your unsaved caption fixes.</p>}
+          <ol className="max-h-80 space-y-1.5 overflow-y-auto pr-1">
+            {lines.map((l, i) => (
+              <li key={i} className="flex items-center gap-2">
+                <span className="w-12 shrink-0 text-right text-xs tabular-nums text-zinc-400">{l.start.toFixed(1)}s</span>
+                <input
+                  className={`${inputCls} py-1.5`}
+                  value={draft.value[i] ?? l.text}
+                  maxLength={200}
+                  disabled={busy}
+                  onChange={(e) => draft.set({ ...draft.value, [i]: e.target.value })}
+                />
+              </li>
+            ))}
+          </ol>
+          <div className="flex items-center gap-3">
+            <button
+              className={primaryBtn}
+              disabled={busy || changed.length === 0}
+              onClick={() => run(() => fixCaptions({ reelId: reel.id, edits: changed }), draft.clear)}
+            >
+              Save fixes{changed.length ? ` (${changed.length})` : ""}
+            </button>
+            {changed.length > 0 && (
+              <button className="text-sm text-zinc-500 underline" onClick={draft.clear}>
+                Undo changes
+              </button>
+            )}
+            <span className="text-xs text-zinc-500">
+              Fixes are remembered for this footage, so other reels using it get them too. Clear a line to remove it.
+            </span>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

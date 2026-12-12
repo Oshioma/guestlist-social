@@ -12,7 +12,7 @@ import tempfile
 import zipfile
 from datetime import datetime, timezone
 
-from . import editor, look, music, planner, render
+from . import captions, editor, look, music, planner, render
 from .media import MediaError
 
 log = logging.getLogger("gl_video")
@@ -57,13 +57,15 @@ def handle_render(job) -> None:
     asset_ids = sorted({d["asset_id"] for d in decisions})
     assets = {a["id"]: a for a in supa.select_many(
         "video_assets", {"id": f"in.({','.join(asset_ids)})"},
-        "id,original_filename,storage_path,proxy_path,original_deleted_at,width,height,has_audio,metadata,duration_s",
+        "id,original_filename,storage_path,proxy_path,original_deleted_at,width,height,has_audio,metadata,duration_s,"
+        "transcript,transcribed_at",
     )}
     settings = reel.get("settings") or {}
     preset = (supa.select_one("video_style_presets", {"id": project["style_preset_id"]})
               if project.get("style_preset_id") else None)
     reel_look = look.resolve_look(preset, settings.get("look"))
     track, beat_sync, volume = _music_for(supa, project, settings)
+    cap_on, cap_style = _captions_for(project, settings)
     show_text = bool(settings.get("show_text"))
     hook = (settings.get("hook_text") or "").strip() if show_text else ""
     cta = (settings.get("cta_text") or "").strip() if show_text else ""
@@ -102,6 +104,7 @@ def handle_render(job) -> None:
             crop=crop, enhance=d.get("enhance") or {}, audio=d.get("audio") or {},
             text=text, text_pos=pos,
             tail_s=max(0.0, float(a.get("duration_s") or end) - end),
+            asset_id=a["id"],
         ))
 
     bed = None
@@ -112,6 +115,10 @@ def handle_render(job) -> None:
             beats = [float(b) - bed.start_s for b in (track.get("beats") or []) if float(b) >= bed.start_s]
             shots = music.fit_shots_to_beats(shots, beats, [bool(d.get("locked")) for d in decisions])
 
+    cap_job = None
+    if cap_on:
+        cap_job = render.CaptionJob(transcripts=_transcripts(job, assets, decisions), style=cap_style)
+
     with tempfile.TemporaryDirectory() as tmp:
         out = os.path.join(tmp, "reel.mp4")
         duration = render.render_reel(
@@ -119,12 +126,13 @@ def handle_render(job) -> None:
             on_progress=lambda f, m: job.progress(5 + int(f * 85), m),
             look=reel_look,
             music=bed,
+            captions=cap_job,
         )
         cover = os.path.join(tmp, "cover.jpg")
         render.poster(out, cover, at=min(0.6, duration / 2))
 
         # Someone changed the reel while we worked → don't publish a stale cut.
-        latest = supa.select_one("video_reels", {"id": reel["id"]}, "version,render_path,thumbnail_path")
+        latest = supa.select_one("video_reels", {"id": reel["id"]}, "version,render_path,thumbnail_path,captions_path")
         if not latest or latest["version"] != version:
             return
 
@@ -132,15 +140,28 @@ def handle_render(job) -> None:
         base = f"{project['client_id']}/{project['id']}/reels/{reel['id']}/v{version}"
         supa.upload_file(DERIVED, f"{base}.mp4", out, "video/mp4")
         supa.upload_file(DERIVED, f"{base}.jpg", cover, "image/jpeg")
+        srt_path = None
+        if cap_job and cap_job.lines:
+            srt = os.path.join(tmp, "captions.srt")
+            with open(srt, "w", encoding="utf-8") as fh:
+                fh.write(captions.to_srt(cap_job.lines))
+            srt_path = f"{base}.srt"
+            supa.upload_file(DERIVED, srt_path, srt, "application/x-subrip")
 
-    old = [p for p in (latest.get("render_path"), latest.get("thumbnail_path"))
+    old = [p for p in (latest.get("render_path"), latest.get("thumbnail_path"), latest.get("captions_path"))
            if p and not p.startswith(base)]
     settings = dict(settings)
     settings["made_from_preview"] = sorted(from_preview)
     settings["look_used"] = reel_look.as_dict()
     settings["music_used"] = ({"track_id": track["id"], "title": track["title"], "beat_sync": beat_sync,
                                "volume": volume} if track else None)
+    lines = cap_job.lines if cap_job else []
+    settings["captions_used"] = {"style": cap_style, "lines": len(lines)} if cap_job else None
+    settings["caption_lines"] = [
+        {"start": ln.start, "end": ln.end, "text": ln.text, "asset_id": ln.asset_id,
+         "src_start": ln.src_start, "src_end": ln.src_end} for ln in lines[:400]]
     supa.update("video_reels", {"id": reel["id"]}, {
+        "captions_path": srt_path,
         "status": "ready", "error": None, "render_path": f"{base}.mp4", "thumbnail_path": f"{base}.jpg",
         "duration_s": duration, "rendered_at": now_iso(), "rendered_version": version, "settings": settings,
     })
@@ -149,6 +170,48 @@ def handle_render(job) -> None:
             supa.remove(DERIVED, old)
         except Exception as err:  # noqa: BLE001 — leftovers are harmless; never fail a good render
             log.warning("couldn't remove old render files: %s", err)
+
+
+def _captions_for(project: dict, settings: dict) -> tuple[bool, str]:
+    """The reel's own captions choice (settings.captions), else the project's."""
+    own = settings.get("captions") if isinstance(settings.get("captions"), dict) else {}
+    on = bool(own.get("enabled", project.get("captions", False)))
+    style = own.get("style") or project.get("caption_style") or "bold"
+    return on, style if style in captions.STYLES else "bold"
+
+
+def _transcripts(job, assets: dict[str, dict], decisions: list[dict]) -> dict[str, dict]:
+    """Transcripts for the files this reel uses with sound, transcribing any
+    not done yet (and saving them, so it only happens once)."""
+    out = {}
+    need = {d["asset_id"] for d in decisions if (d.get("audio") or {}).get("keep", True)}
+    for aid in sorted(need):
+        a = assets.get(aid)
+        if not a or not a.get("has_audio"):
+            continue
+        if a.get("transcript") is not None:
+            out[aid] = a["transcript"]
+            continue
+        job.progress(4, f"Listening to {a.get('original_filename') or 'the footage'}", force=True)
+        out[aid] = _transcribe_asset(job.supa, a)
+    return out
+
+
+def _transcribe_asset(supa, a: dict) -> dict:
+    src = supa.signed_url(DERIVED, a["proxy_path"]) if a.get("proxy_path") else _source(supa, a)[0]
+    t = captions.transcribe(src)
+    supa.update("video_assets", {"id": a["id"]}, {"transcript": t, "transcribed_at": now_iso()})
+    return t
+
+
+def handle_transcribe(job) -> None:
+    supa = job.supa
+    a = supa.select_one("video_assets", {"id": job.row["asset_id"]},
+                        "id,original_filename,storage_path,proxy_path,original_deleted_at,has_audio,transcript")
+    if not a or not a.get("has_audio") or a.get("transcript") is not None:
+        return
+    job.progress(10, "Listening for speech", force=True)
+    _transcribe_asset(supa, a)
 
 
 def _music_for(supa, project: dict, settings: dict) -> tuple[dict | None, bool, float]:
@@ -251,6 +314,11 @@ def handle_export(job) -> None:
                     supa.download(DERIVED, r["render_path"], local)
                     z.write(local, f"{i + 1:02d} - {_slug(r['title'])}.mp4", compress_type=zipfile.ZIP_STORED)
                     os.remove(local)
+                    if r.get("captions_path"):
+                        srt = os.path.join(tmp, f"{i}.srt")
+                        supa.download(DERIVED, r["captions_path"], srt)
+                        z.write(srt, f"{i + 1:02d} - {_slug(r['title'])}.srt", compress_type=zipfile.ZIP_DEFLATED)
+                        os.remove(srt)
                 z.writestr("footage-usage.csv", _usage_csv(reels, decisions, assets),
                            compress_type=zipfile.ZIP_DEFLATED)
                 report = {
