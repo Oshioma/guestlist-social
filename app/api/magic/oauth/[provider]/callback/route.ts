@@ -15,7 +15,8 @@
 //     token Magic already holds, or restarts the authorise flow.
 //   * Redirects only go to internal /magic paths.
 
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
+import { nudgeSetup, runDueJobs } from "@/lib/magic/workflow/engine";
 import { getMagicContextForAction } from "@/lib/magic/server/context";
 import { githubConfig } from "@/lib/magic/providers/github/config";
 import { exchangeCode, installUrl } from "@/lib/magic/providers/github/oauth";
@@ -34,6 +35,18 @@ import { safeErrorMessage } from "@/lib/magic/redact";
 import { requestOrigin } from "@/lib/magic/mcp/http";
 
 export const dynamic = "force-dynamic";
+
+/** A setup may be waiting for this account: let it continue straight away. */
+function nudge(accountId: string) {
+  after(async () => {
+    try {
+      const id = await nudgeSetup(accountId);
+      if (id) await runDueJobs({ workflowId: id, budgetMs: 20_000, worker: "kick" });
+    } catch (e) {
+      console.error("magic nudge failed:", safeErrorMessage(e));
+    }
+  });
+}
 
 function back(origin: string, returnTo: string, flag: string, provider = "github") {
   const u = new URL(returnTo, origin);
@@ -82,6 +95,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ provider
         const next = await createOAuthState({ accountId: ctx.accountId, userId: ctx.user.id, provider: "github", mode: "install", returnTo: consumed.returnTo });
         return NextResponse.redirect(installUrl(cfg, next), { status: 303 });
       }
+      nudge(ctx.accountId);
       return back(origin, consumed.returnTo, "connected");
     }
 
@@ -100,6 +114,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ provider
         action: "github.installation_updated",
         summary: "Updated which GitHub accounts and repositories Magic Setup can use",
       });
+      nudge(ctx.accountId);
       return back(origin, consumed?.returnTo ?? fallback, "installed");
     }
 
@@ -137,6 +152,7 @@ async function vercelCallback(ctx: MagicContext, origin: string, q: URLSearchPar
     const cfgId = q.get("configurationId");
     if (cfgId && cfgId !== installation.installationId) throw new Error("configuration mismatch");
     await saveVercelInstallation({ accountId: ctx.accountId, userId: ctx.user.id, installation });
+    nudge(ctx.accountId);
     return back(origin, returnTo, "connected", "vercel");
   } catch (e) {
     console.error("magic vercel callback failed:", safeErrorMessage(e));
@@ -168,6 +184,7 @@ async function supabaseCallback(ctx: MagicContext, origin: string, q: URLSearchP
   try {
     const tokens = await exchangeSupabaseCode(cfg, { code, redirectUri: `${origin}/api/magic/oauth/supabase/callback`, codeVerifier: consumed.verifier });
     await saveSupabaseAuthorisation({ accountId: ctx.accountId, userId: ctx.user.id, tokens });
+    nudge(ctx.accountId);
     return back(origin, returnTo, "connected", "supabase");
   } catch (e) {
     console.error("magic supabase callback failed:", safeErrorMessage(e));

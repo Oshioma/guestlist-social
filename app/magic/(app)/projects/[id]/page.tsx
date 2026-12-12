@@ -11,6 +11,8 @@ import { ProviderGlyph } from "../../../_components/Brand";
 import { CopyButton } from "../../../_components/CopyButton";
 import { formatDate } from "../../../_components/status";
 import { archiveWebsite } from "../../../actions";
+import { getSetupStatus } from "@/lib/magic/workflow/engine";
+import { SetupProgress } from "./SetupProgress";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Website overview" };
@@ -20,9 +22,10 @@ const ANSWER: Record<string, string> = { yes: "Yes", no: "No", unsure: "Not sure
 export default async function ProjectOverview({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const { ctx, actor, project } = await loadProjectPage(id);
-  const [context, activity] = await Promise.all([
+  const [context, activity, setup] = await Promise.all([
     getProjectContext(actor, project.id),
     getRecentActivity(ctx, { projectId: project.id, limit: 5 }),
+    getSetupStatus(actor, project.id),
   ]);
   const plan = project.setup_plan;
   const r = project.requirements;
@@ -68,34 +71,13 @@ export default async function ProjectOverview({ params }: { params: Promise<{ id
               </div>
             </section>
 
-            <section className="mg-panel">
-              <div className="mg-panel-head">
-                <h2>Setup steps</h2>
-                <span className="mg-badge">Not started</span>
-              </div>
-              <ol className="mg-list" style={{ listStyle: "none" }}>
-                {stepsForPlan(plan).map((s, i) => (
-                  <li key={s.key} className="mg-spread">
-                    <span>
-                      <span className="mg-faint" style={{ marginRight: 8 }}>
-                        {i + 1}.
-                      </span>
-                      {ctx.mode === "advanced" ? s.title : s.plain}
-                      {s.requiresApproval && (
-                        <span className="mg-badge info plain" style={{ marginLeft: 8 }}>
-                          Asks for approval
-                        </span>
-                      )}
-                    </span>
-                    {ctx.mode === "advanced" && <code className="mg-faint">{s.key}</code>}
-                  </li>
-                ))}
-              </ol>
-              <div className="mg-panel-pad mg-faint" style={{ borderTop: "1px solid var(--line)" }}>
-                Automatic setup runs once your accounts are connected. It's being switched on platform by platform during
-                early access; see <Link href="/magic/connect">Connections</Link>.
-              </div>
-            </section>
+            <SetupProgress
+              projectId={project.id}
+              initial={setup}
+              planned={stepsForPlan(plan).map((s) => ({ key: s.key, title: s.title, plain: s.plain, requiresApproval: !!s.requiresApproval }))}
+              canWrite={ctx.canWrite}
+              advanced={ctx.mode === "advanced"}
+            />
           </>
         )}
 

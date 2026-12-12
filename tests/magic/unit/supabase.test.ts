@@ -200,7 +200,7 @@ test("approval fingerprints are stable across key order and change with content"
 });
 
 test("Stage 5 MCP tools are live, honest about writes, and nothing sensitive is advertised", () => {
-  assert.equal(MAGIC_MCP_LIVE_STAGE, 5);
+  assert.ok(MAGIC_MCP_LIVE_STAGE >= 5);
   const live = new Set(liveTools().map((t) => t.name));
   for (const name of ["magic_get_database", "magic_create_database", "magic_get_database_schema", "magic_check_database_security", "magic_plan_migration", "magic_get_approval"]) {
     assert.ok(live.has(name), name);

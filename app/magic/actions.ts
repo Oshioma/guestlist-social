@@ -8,6 +8,7 @@
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { checkRateLimits } from "@/lib/auth/rate-limit";
@@ -51,6 +52,7 @@ import {
 } from "@/lib/magic/server/supabase";
 import { rejectApproval } from "@/lib/magic/server/approvals";
 import { approveAndRun } from "@/lib/magic/server/approval-run";
+import { cancelSetup, getSetupStatus, nudgeSetup, resumeSetup, runDueJobs, startSetup, type SetupView } from "@/lib/magic/workflow/engine";
 import { detectDnsProvider, type DnsDetection } from "@/lib/magic/dns/detect";
 import { safeErrorMessage } from "@/lib/magic/redact";
 import type { OnboardingStepId } from "@/lib/magic/requirements";
@@ -498,6 +500,7 @@ export async function approveAction(approvalId: string, fingerprint: string): Pr
       throw new MagicError("limit_reached", "Please wait a minute before approving more changes.");
     }
     const { approval, result } = await approveAndRun(actor, approvalId, fingerprint);
+    kickAfter(ctx.accountId, approval.project_id);
     revalidatePath("/magic", "layout");
     return { projectId: approval.project_id, result };
   });
@@ -510,4 +513,59 @@ export async function rejectAction(approvalId: string): Promise<Result<true>> {
     revalidatePath("/magic", "layout");
     return true as const;
   });
+}
+
+// ── Stage 6: setup workflow ────────────────────────────────────────────────
+
+/** After the response is sent, move the website's setup forward (the minute tick would get there too). */
+function kickAfter(accountId: string, projectId?: string | null, workflowId?: string) {
+  after(async () => {
+    try {
+      const id = workflowId ?? (await nudgeSetup(accountId, projectId));
+      if (id) await runDueJobs({ workflowId: id, budgetMs: 25_000, worker: "kick" });
+    } catch (e) {
+      console.error("magic kick failed:", safeErrorMessage(e));
+    }
+  });
+}
+
+export async function startSetupAction(projectId: string): Promise<Result<SetupView>> {
+  if (!isUuid(projectId)) return { ok: false, error: "Website not found." };
+  return withActor(async (actor, ctx) => {
+    if (!(await checkRateLimits([{ key: `magic-setup-start:${ctx.accountId}`, limit: 10, windowSeconds: 3600 }]))) {
+      throw new MagicError("limit_reached", "Too many setups started in the last hour. Please wait a little.");
+    }
+    const origin = originFromHeaders(await headers());
+    const { setup } = await startSetup(actor, projectId, { origin });
+    kickAfter(ctx.accountId, projectId, setup.id);
+    revalidatePath(`/magic/projects/${projectId}`, "layout");
+    return setup;
+  });
+}
+
+export async function resumeSetupAction(workflowId: string): Promise<Result<SetupView>> {
+  if (!isUuid(workflowId)) return { ok: false, error: "Setup not found." };
+  return withActor(async (actor, ctx) => {
+    if (!(await checkRateLimits([{ key: `magic-setup-resume:${ctx.user.id}`, limit: 30, windowSeconds: 600 }]))) {
+      throw new MagicError("limit_reached", "Please wait a minute before trying again.");
+    }
+    const setup = await resumeSetup(actor, workflowId);
+    kickAfter(ctx.accountId, setup.projectId, setup.id);
+    revalidatePath(`/magic/projects/${setup.projectId}`, "layout");
+    return setup;
+  });
+}
+
+export async function cancelSetupAction(workflowId: string): Promise<Result<SetupView>> {
+  if (!isUuid(workflowId)) return { ok: false, error: "Setup not found." };
+  return withActor(async (actor) => {
+    const setup = await cancelSetup(actor, workflowId);
+    revalidatePath(`/magic/projects/${setup.projectId}`, "layout");
+    return setup;
+  });
+}
+
+export async function setupStatusAction(projectId: string): Promise<Result<SetupView | null>> {
+  if (!isUuid(projectId)) return { ok: false, error: "Website not found." };
+  return withActor((actor) => getSetupStatus(actor, projectId));
 }
