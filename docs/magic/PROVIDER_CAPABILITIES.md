@@ -61,11 +61,11 @@ boundary (`lib/magic/dns/types.ts`) allows it to be added later.
 | Rollback / promote | Auto after auth | `POST /v1/projects/{id}/rollback/{deploymentId}`. **Requires customer approval** in Magic. |
 | **Workflow A**: no domain, `*.vercel.app` | Auto after auth | Default production alias. |
 | Domain availability + price | Auto after auth | `GET /v1/registrar/domains/{d}/availability`, `/price`. |
-| **Register a domain** | Auto after auth + approval | `POST /v1/registrar/domains/{d}/buy` charges the customer's Vercel payment method. **Always explicit approval.** Hobby payment behaviour UNVERIFIED. |
+| **Register a domain** | Auto after auth + approval | `POST /v1/registrar/domains/{d}/buy` (`autoRenew`, `years`, `expectedPrice`, `contactInformation`) charges the customer's Vercel payment method; follow with `GET /v1/registrar/orders/{id}`. Errors are top-level `{code, message}` (e.g. `expected_price_mismatch`). **Always explicit approval.** Whether an *integration* token may call the registrar is UNVERIFIED. |
 | **Workflow B**: add external domain to project | Auto after auth | `POST /v10/projects/{id}/domains`. |
 | Workflow B: DNS records at another provider | **Manual** | Magic shows the exact records from `GET /v6/domains/{d}/config` (`recommendedIPv4`/`recommendedCNAME`; never hard-coded), then verifies with public DNS. |
 | Workflow B: optional nameserver move to Vercel | Manual (at registrar) + approval | Snapshot all records first, recreate them on Vercel DNS, verify nothing is missing (`missingRecords`), then ask the customer to change nameservers. |
-| **Workflow C**: DNS record CRUD | Auto after auth | `/v2/domains/{d}/records` etc. Only effective on `ns1/ns2.vercel-dns.com`. Requires the `domain` scope. |
+| **Workflow C**: DNS record CRUD | Auto after auth | List `GET /v5/domains/{d}/records`, create `POST /v2/domains/{d}/records` (checked 2026-12-12). Magic only adds, never replaces (Stage 7a). Only effective on `ns1/ns2.vercel-dns.com`. Requires the `domain` scope. |
 | Workflow C: nameservers for a Vercel-registered domain | Auto after auth + approval | `PATCH /v1/registrar/domains/{d}/nameservers`. |
 | www ↔ apex redirect | Auto after auth | `redirect` + `redirectStatusCode` on the project domain. |
 | Other URL redirects | Auto after auth | Prefer `redirects` in `vercel.json` (version-controlled). Bulk-redirects API scope is UNVERIFIED for integrations. |

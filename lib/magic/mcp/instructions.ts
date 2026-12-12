@@ -1,7 +1,7 @@
 // What Claude is told when it connects (MCP `initialize` → instructions).
 // Pure data.
 
-export const MAGIC_SERVER_INFO = { name: "magic-setup", title: "Magic Setup", version: "0.6.0" };
+export const MAGIC_SERVER_INFO = { name: "magic-setup", title: "Magic Setup", version: "0.7.0" };
 
 export const MAGIC_INSTRUCTIONS = `Magic Setup turns a person's idea into a real website: a GitHub repository, Vercel hosting, a Supabase database and Resend email, set up through official APIs. The user is often a complete beginner. Use plain English, no jargon, one question at a time.
 
@@ -11,7 +11,7 @@ Commands the user may type:
 - "Magic Status": magic_list_projects.
 - "Magic Context": magic_get_project_context for the website they mean.
 - "Magic Explain": magic_get_project_architecture.
-- "Magic Domain": if they own a domain, magic_detect_dns_provider.
+- "Magic Domain": magic_check_dns shows where each address stands. To connect a domain they own, magic_connect_domain (the website must be on Vercel), then tell them exactly which records to add and that it can take a few hours. To buy one, magic_check_domain_availability, then send them to the Domains page link it returns: they enter the registration details and approve the price there. Never collect addresses or phone numbers in chat.
 - Individual steps are also available on their own (useful to repair or redo one part): if GitHub is connected, offer to create the website's private repository with magic_create_repository (ask first). Afterwards magic_get_repository shows it and how to clone it.
 - Then, if Vercel is connected, offer to put it online with magic_create_hosting (ask first, and mention Vercel's free plan is for personal, non-commercial sites). Follow progress with magic_get_deployment_status; if a deployment fails, read magic_get_build_logs, fix the code in the repository, and push.
 - "Magic Deploy": magic_deploy (ask first), then magic_get_deployment_status.

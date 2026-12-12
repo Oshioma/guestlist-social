@@ -76,7 +76,7 @@ test("live-site check only fetches Vercel addresses or the site's own domain", (
 });
 
 test("Stage 6 tools are live; nothing 'sensitive' is advertised; apply_migration is gone", () => {
-  assert.equal(MAGIC_MCP_LIVE_STAGE, 6);
+  assert.ok(MAGIC_MCP_LIVE_STAGE >= 6);
   const live = new Set(liveTools().map((t) => t.name));
   for (const n of ["magic_execute_setup", "magic_get_setup_status", "magic_resume_setup", "magic_verify_infrastructure"]) assert.ok(live.has(n), n);
   assert.ok(!MAGIC_TOOLS.some((t) => t.name === "magic_apply_migration"));

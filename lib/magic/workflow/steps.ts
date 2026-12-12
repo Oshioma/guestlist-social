@@ -3,8 +3,8 @@
 // idempotent: they reconcile with what already exists before creating
 // anything, so a step can be retried or resumed safely.
 //
-// A step never fakes progress: if something isn't built yet (domains and
-// email arrive in Stage 7) it is skipped and marked "not available yet", and
+// A step never fakes progress: if something isn't built yet (email arrives
+// in Stage 7b) it is skipped and marked "not available yet", and
 // the workflow ends "partly done" rather than "done".
 
 import "server-only";
@@ -25,6 +25,7 @@ import {
   supabaseAvailable,
 } from "../server/supabase";
 import { getApproval, isExpired } from "../server/approvals";
+import { checkDomains, connectDomain, getProjectDomains } from "../server/domains";
 
 export type StepContext = {
   actor: Actor;
@@ -238,8 +239,31 @@ export const STEP_RUNNERS: Record<StepKey, StepRunner> = {
     );
   },
 
-  async configure_domain() {
-    return { kind: "skipped", notAvailableYet: true, note: "Connecting your own domain arrives in the next stage of Magic Setup. Your website is live on its vercel.app address meanwhile." };
+  async configure_domain(c) {
+    const domain = c.plan.domain ?? c.project.primary_domain;
+    if (!domain) return { kind: "skipped", note: "No domain to connect: your website uses its free .vercel.app address. You can add one on the Domains page any time." };
+    const current = await getProjectDomains(c.actor, c.project.id);
+    const ov = current.domains.length ? await checkDomains(c.actor, c.project.id) : await connectDomain(c.actor, c.project.id, domain);
+    const main = ov.domains.find((d) => d.isCanonical) ?? ov.domains[0];
+    if (ov.allLive && main) return done(`${main.hostname} is connected and HTTPS works.`, { domain: main.hostname });
+    const records = ov.domains.flatMap((d) => d.instructions);
+    const problem = ov.domains.find((d) => d.lastError)?.lastError;
+    const provider = ov.domains.find((d) => d.dnsProvider)?.dnsProvider;
+    const onVercel = ov.domains.some((d) => d.workflow === "vercel_dns");
+    const note = problem
+      ? problem
+      : records.length
+        ? onVercel
+          ? `Adding ${records.length} DNS record${records.length === 1 ? "" : "s"} on Vercel for ${main?.hostname}.`
+          : `Add ${records.length} DNS record${records.length === 1 ? "" : "s"} for ${main?.hostname} at ${provider ?? "your domain provider"} (the Domains page shows exactly what). Magic keeps checking; changes can take a few hours to show up.`
+        : `Waiting for ${main?.hostname}'s HTTPS certificate. Vercel issues it automatically once the address points at your website.`;
+    return {
+      kind: "waiting",
+      wait: "awaiting_external_verification",
+      pace: "dns",
+      note,
+      output: { connect_url: `${c.origin}/magic/projects/${c.project.id}/domains`, records: records.length },
+    };
   },
 
   async configure_email() {

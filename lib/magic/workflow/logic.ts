@@ -9,7 +9,10 @@ export type WaitKind = "awaiting_authorisation" | "awaiting_approval" | "awaitin
 export type StepOutcome =
   | { kind: "completed"; output?: Record<string, unknown>; note?: string }
   | { kind: "skipped"; output?: Record<string, unknown>; note: string; notAvailableYet?: boolean }
-  | { kind: "waiting"; wait: WaitKind; note: string; output?: Record<string, unknown> };
+  | { kind: "waiting"; wait: WaitKind; note: string; output?: Record<string, unknown>; pace?: WaitPace };
+
+/** "dns": public DNS changes can take hours, so look less often and wait up to 3 days. */
+export type WaitPace = "default" | "dns";
 
 export type StepStatus =
   | "pending"
@@ -25,18 +28,22 @@ export type StepStatus =
   | "cancelled";
 
 /** How long to wait before looking again: quick at first, then slower. */
-export function recheckDelayMs(wait: WaitKind, waitingForMs: number): number {
+export function recheckDelayMs(wait: WaitKind, waitingForMs: number, pace: WaitPace = "default"): number {
+  if (pace === "dns") return waitingForMs < 15 * 60_000 ? 60_000 : waitingForMs < 6 * 3600_000 ? 5 * 60_000 : 15 * 60_000;
   if (wait === "awaiting_external_verification") return waitingForMs < 5 * 60_000 ? 15_000 : 60_000;
   if (wait === "awaiting_approval") return waitingForMs < 15 * 60_000 ? 20_000 : 5 * 60_000;
   return waitingForMs < 15 * 60_000 ? 30_000 : 5 * 60_000;
 }
 
 /** Give up waiting after this long (the person can press Resume later). */
-export function maxWaitMs(wait: WaitKind): number {
+export function maxWaitMs(wait: WaitKind, pace: WaitPace = "default"): number {
+  if (pace === "dns") return 3 * 24 * 3600_000;
   if (wait === "awaiting_external_verification") return 45 * 60_000;
   if (wait === "awaiting_approval") return 25 * 3600_000; // approvals expire after 24 h
   return 3 * 24 * 3600_000;
 }
+
+export const DNS_TIMEOUT_COPY = "Your domain's DNS records still weren't right after 3 days, so setup paused. Check the records on the Domains page, then press Resume.";
 
 export const WAIT_TIMEOUT_COPY: Record<WaitKind, string> = {
   awaiting_authorisation: "Setup paused because an account still isn't connected. Connect it, then press Resume.",

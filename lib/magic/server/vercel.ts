@@ -831,3 +831,25 @@ export async function vercelStatus(accountId: string): Promise<{ available: bool
   }
   return { available: true, connections: out };
 }
+
+/**
+ * The website's live Vercel project plus a fresh token for its installation,
+ * or null if the website isn't on Vercel yet. Used by the domain service.
+ */
+export async function hostingTarget(actor: Actor, projectId: string): Promise<{ vercelProjectId: string; vercelProjectName: string | null; connectionId: string | null; token: string; teamId: string | null } | null> {
+  await getProject(actor, projectId);
+  const row = await hostingResource(actor, projectId);
+  if (!row || row.status !== "active") return null;
+  const { token, teamId } = await vercelAccessToken(actor.accountId, row.connection_id);
+  return { vercelProjectId: row.external_id, vercelProjectName: row.external_name, connectionId: row.connection_id, token, teamId };
+}
+
+/** Any active Vercel connection's token (for registrar look-ups before a website is on Vercel). */
+export async function anyVercelToken(accountId: string): Promise<{ token: string; teamId: string | null; connectionId: string } | null> {
+  const conns = (await listVercelConnections(accountId)).filter((c) => c.status === "connected");
+  if (!conns.length) return null;
+  const { token, teamId, connection } = await vercelAccessToken(accountId, conns[0].id);
+  return { token, teamId, connectionId: connection.id };
+}
+
+export { toMagicError as vercelToMagicError };

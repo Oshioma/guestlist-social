@@ -207,7 +207,7 @@ sends. Projects are created without a region, so Supabase picks its default;
 3. `/magic/connect` → Connect Supabase → choose the organization → project → Database → Set up a database →
    review the cost and approve.
 
-## Stage 6: Workflow engine (this PR)
+## Stage 6: Workflow engine (PR #449, merged)
 
 | Item | Status | Notes |
 |---|---|---|
@@ -237,4 +237,33 @@ sends. Projects are created without a region, so Supabase picks its default;
 
 Note (not changed here): the older, non-Magic cron routes still accept a spoofable `x-vercel-cron` header.
 
-## Next: Stage 7 (Domains + email)
+## Stage 7a: Domains (this PR)
+
+| Item | Status | Notes |
+|---|---|---|
+| Schema (`20261212_magic_domains.sql`): domains record their Vercel project, exact missing records and last problem; `magic_domain_orders` (one order per approval, one live order per domain); one pending purchase request per website | 🧪 | Applies + replays; `domains_rls.sql` |
+| Connect a domain the customer owns: apex + www (the other redirects with a **308**), main address chosen by the customer; adopts an address already on the project; clear message if it's on another Vercel project | 🧪 | Endpoints checked against Vercel's OpenAPI (2026-12-12) |
+| Exact DNS records from Vercel (`/v6/domains/{d}/config` recommendedIPv4/CNAME, ownership TXT from the project domain's `verification`), copy buttons, auto-check every minute on the page | 🧪 | Never hard-coded IPs |
+| Workflow C (domain already on Vercel DNS): Magic adds a missing A/CNAME itself, **only if no record exists for that name**; an existing record is reported, never replaced | 🧪 | Replacing records with approval and nameserver moves are Stage 8 |
+| HTTPS check (TLS handshake to the address, only once Vercel says it points at the website); live URL moves to the main domain when connected + HTTPS | 🧪 | |
+| Remove an address (and anything redirecting to it) from the Vercel project; DNS untouched | 🧪 | Confirmation dialog |
+| Buy a domain: availability + price → registration details form (auto-saved draft) → **approval** (exact name, price, renewal, registrant) → purchase → order follow-up → auto-connect | 🧪 | Order row written before the purchase call; the POST is never retried; an unclear answer is marked "unknown" and reconciled by looking the domain up, never repeated; a changed price buys nothing. Registrant phone/email/address removed from the approval once sent. TLDs needing extra registry details are refused up front |
+| Setup step `configure_domain`: connects the plan's domain, waits for DNS (rechecks every 1 → 5 → 15 min, up to 3 days), completes when every address works over HTTPS | 🧪 | No longer "not available yet" |
+| MCP (live stage 7): `magic_check_domain_availability`, `magic_connect_domain` (write), `magic_check_dns`. Buying is web-only (no contact details through Claude) | 🧪 | Email tools are stage "7b" and not advertised yet |
+| Against a real Vercel account and domain | ⏳ | Needs the Vercel integration (with the Domains scope) and a real domain. Whether an integration token may call the registrar is **unverified**; if not, Magic says so and links to vercel.com/domains |
+
+### Verification run (Stage 7a)
+
+* `npx tsc --noEmit`: clean · `npm run build`: success
+* `npm run test:magic`: 91/91 · `npm run test:magic:db`: 7 SQL suites pass
+* Service e2e (not committed): domains 8/8 (fake Vercel API + fake DoH + fake site); workflow 10/10, Vercel 14/14, Supabase 13/13, GitHub 11/11 re-run
+
+### To activate Stage 7a
+
+1. Merge: the migration applies automatically.
+2. The Vercel integration needs the **Domains** scope (it was listed in the Stage 4 setup). Customers who installed it
+   without that scope must accept the updated permissions in Vercel.
+3. Website → Domains → Connect a domain you own, or Buy a new domain.
+
+## Next: Stage 7b (Email with Resend)
+

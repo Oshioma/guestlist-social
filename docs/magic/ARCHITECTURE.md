@@ -107,6 +107,28 @@ interface the domain workflow uses. `vercel` (automated) and `manual`
 (instructions + verification) ship in Stage 7. Cloudflare or Route 53 can be
 added later as new adapters. **Cloudflare is not implemented now.**
 
+### 5a. What Stage 7a implements
+
+`lib/magic/server/domains.ts` (pure helpers in `lib/magic/providers/vercel/domains.ts`):
+
+* **Connect**: `POST /v10/projects/{id}/domains` for the main address, then its partner with
+  `redirect` + `redirectStatusCode: 308`. A 409/400 first checks `GET /v9/projects/{id}/domains/{d}`
+  and adopts the address if it's already on this project.
+* **Check**: project domain (`verified`, `verification[]`; `POST …/verify` when unverified) +
+  `GET /v6/domains/{d}/config?projectIdOrName=` → `dnsInstructions()` (TXT ownership, A for the apex
+  from `recommendedIPv4` rank 1, CNAME for subdomains from `recommendedCNAME` rank 1). Results are
+  stored on `magic_domains.instructions`.
+* **Workflow C**: on Vercel nameservers, missing A/CNAME records are created with
+  `POST /v2/domains/{apex}/records`, only when `GET /v5/domains/{apex}/records` shows no address
+  record for that name.
+* **HTTPS**: a HEAD request to `https://{host}/` (redirects not followed) once Vercel reports the
+  address configured; success moves `magic_projects.live_url` to the main domain.
+* **Buy**: availability, price (`purchasePrice` must be a number), contact-info schema (extra TLD
+  fields → refused) → `magic_approvals` (`vercel.buy_domain`, risk high) → on approval:
+  `magic_domain_orders` row (`submitting`) → `POST /v1/registrar/domains/{d}/buy` (no retries) →
+  `GET /v1/registrar/orders/{id}`; an order with no id is reconciled via `GET /v5/domains/{d}`.
+* **Setup step** `configure_domain` waits with `pace: "dns"` (1 → 5 → 15 min rechecks, 3 days max).
+
 ## 6. Workflow engine (Stage 6)
 
 Steps are fixed in `lib/magic/workflow/definition.ts` and filtered by the plan:

@@ -26,7 +26,7 @@ import { ProviderError } from "../providers/types";
 import { audit } from "../server/audit";
 import { safeErrorMessage } from "../redact";
 import { STEP_DEFINITIONS, WORKFLOW_STATUS_COPY, backoffMs, stepsForPlan, type StepKey, type WorkflowStatus } from "./definition";
-import { WAIT_TIMEOUT_COPY, classifyFailure, finalStatus, isFinished, maxWaitMs, recheckDelayMs, workflowStatusFor, type StepOutcome, type StepStatus } from "./logic";
+import { DNS_TIMEOUT_COPY, WAIT_TIMEOUT_COPY, classifyFailure, finalStatus, isFinished, maxWaitMs, recheckDelayMs, workflowStatusFor, type StepOutcome, type StepStatus } from "./logic";
 import { STEP_RUNNERS, type StepRunner } from "./steps";
 
 export const SETUP_KIND = "initial_setup";
@@ -508,11 +508,11 @@ async function runJob(job: JobRow, overrides?: Partial<Record<StepKey, StepRunne
     const since = step.waiting_since ?? now;
     const waited = Date.now() - new Date(since).getTime();
     await finishJob(job.id, "succeeded");
-    if (waited > maxWaitMs(outcome.wait)) return failWorkflow(wf, step, WAIT_TIMEOUT_COPY[outcome.wait]);
+    if (waited > maxWaitMs(outcome.wait, outcome.pace)) return failWorkflow(wf, step, outcome.pace === "dns" ? DNS_TIMEOUT_COPY : WAIT_TIMEOUT_COPY[outcome.wait]);
     const approvalId = typeof outcome.output?.approval_id === "string" ? (outcome.output.approval_id as string) : step.approval_id;
     await patchStep(step, { status: outcome.wait, waiting_since: since, approval_id: approvalId, last_error: null, output: { ...(outcome.output ?? {}), note: outcome.note } });
     await patchWorkflow(wf, { status: workflowStatusFor(outcome.wait) as WorkflowStatus, last_error: null });
-    await enqueue(wf, step.id, new Date(Date.now() + recheckDelayMs(outcome.wait, waited)));
+    await enqueue(wf, step.id, new Date(Date.now() + recheckDelayMs(outcome.wait, waited, outcome.pace)));
     return;
   }
 

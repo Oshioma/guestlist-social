@@ -50,8 +50,9 @@ import {
 } from "../server/supabase";
 import { approvalUrl, getApproval, isExpired } from "../server/approvals";
 import { after } from "next/server";
-import { getSetupStatus, resumeSetup, runDueJobs, startSetup, type SetupView } from "../workflow/engine";
+import { getSetupStatus, nudgeSetup, resumeSetup, runDueJobs, startSetup, type SetupView } from "../workflow/engine";
 import { httpCheck, missingConnections, safeLiveUrl } from "../workflow/steps";
+import { checkDomainAvailability, checkDomains, connectDomain, describeDomains, getProjectDomains } from "../server/domains";
 import { MAGIC_MCP_LIVE_STAGE, MAGIC_TOOLS } from "./catalog";
 import { ToolError, type ToolDef, type ToolOutput } from "./jsonrpc";
 
@@ -894,6 +895,18 @@ function kick(workflowId: string) {
   });
 }
 
+/** Something a setup may be waiting for changed: move that website's setup forward after responding. */
+function nudgeAfter(accountId: string, projectId: string) {
+  after(async () => {
+    try {
+      const id = await nudgeSetup(accountId, projectId);
+      if (id) await runDueJobs({ workflowId: id, budgetMs: 25_000, worker: "kick" });
+    } catch {
+      // The minute tick picks it up.
+    }
+  });
+}
+
 const executeSetupTool: Tool = {
   name: "magic_execute_setup",
   title: "Start the automatic setup",
@@ -999,6 +1012,75 @@ const verifyInfrastructureTool: Tool = {
   },
 };
 
+// ── Stage 7a: domains ──────────────────────────────────────────────────────
+
+const domainArg = z.string().trim().min(3).max(253).describe("A domain name, e.g. mybakery.com");
+
+const checkDomainAvailabilityTool: Tool = {
+  name: "magic_check_domain_availability",
+  title: "Is a domain available?",
+  description:
+    "Check whether a domain can be registered through the user's Vercel account, and its first-year and renewal price. Read-only. Buying always happens on the website's Domains page in Magic Setup, where the user enters the registration details and approves the exact price; share the link this returns. Never ask the user for their address or phone number in chat.",
+  input: z.object({ projectId, domain: domainArg }),
+  scope: "magic:read",
+  readOnly: true,
+  openWorld: true,
+  timeoutMs: 20_000,
+  handler: async (args: { projectId: string; domain: string }, ctx) => {
+    if (!(await checkRateLimit(`magic-domain-search:${ctx.actor.accountId}`, 30, 600))) throw new ToolError("Checked many domains very recently. Wait a minute and try again.");
+    await getProject(ctx.actor, args.projectId);
+    const a = await checkDomainAvailability(ctx.actor, args.domain);
+    const page = `${ctx.origin}/magic/projects/${args.projectId}/domains`;
+    const text = !a.available
+      ? a.note ?? `${a.domain} isn't available.`
+      : a.canBuyHere && a.price !== null
+        ? `${a.domain} is available: $${a.price.toFixed(2)} for the first year${a.renewalPrice ? `, then $${a.renewalPrice.toFixed(2)}/year` : ""}, charged to the user's Vercel account. To buy it, the user opens ${page}, enters the owner's contact details and approves the purchase. Nothing is bought until they approve.`
+        : `${a.domain} is available, but ${a.note ?? "Magic can't buy it."}`;
+    return { text, data: { availability: a, domainsPage: page } };
+  },
+};
+
+const connectDomainTool: Tool = {
+  name: "magic_connect_domain",
+  title: "Connect a domain",
+  description:
+    "Connect a domain the user already owns to the website on Vercel: adds it (and www, redirecting to the main address) to the website's Vercel project, then reports exactly which DNS records the user must add at their DNS provider. It never changes existing DNS records; on Vercel DNS it only adds a missing record when nothing else uses that name. The website must already be on Vercel. Safe to repeat.",
+  input: z.object({
+    projectId,
+    domain: domainArg,
+    mainAddress: z.enum(["apex", "www"]).optional().describe("Which address is the main one; the other redirects to it. Default: the bare domain (apex)."),
+  }),
+  scope: "magic:write",
+  readOnly: false,
+  openWorld: true,
+  timeoutMs: 55_000,
+  handler: async (args: { projectId: string; domain: string; mainAddress?: "apex" | "www" }, ctx) => {
+    if (!(await checkRateLimit(`magic-domain-connect:${ctx.actor.accountId}`, 20, 3600))) throw new ToolError("Too many domain changes in the last hour. Try again later.");
+    const ov = await connectDomain(ctx.actor, args.projectId, args.domain, { prefer: args.mainAddress ?? "apex" });
+    nudgeAfter(ctx.actor.accountId, args.projectId);
+    const page = `${ctx.origin}/magic/projects/${args.projectId}/domains`;
+    return { text: `${describeDomains(ov)}\n\nThe Domains page (${page}) shows the records with copy buttons and keeps checking. DNS changes can take a few hours to show up.`, data: { domains: ov.domains, allLive: ov.allLive, domainsPage: page } };
+  },
+};
+
+const checkDnsTool: Tool = {
+  name: "magic_check_dns",
+  title: "Check the website's domains",
+  description:
+    "Check each of the website's domains with Vercel: whether it's connected, which DNS records are still missing (exact type, name and value), and whether HTTPS works. Also follows up any domain purchase in progress.",
+  input: z.object({ projectId }),
+  scope: "magic:read",
+  readOnly: true,
+  openWorld: true,
+  timeoutMs: 55_000,
+  handler: async (args: { projectId: string }, ctx) => {
+    if (!(await checkRateLimit(`magic-domain-check:${ctx.actor.accountId}`, 40, 600))) throw new ToolError("Checked very recently. Wait a minute and try again.");
+    const ov = ctx.actor.canWrite ? await checkDomains(ctx.actor, args.projectId) : await getProjectDomains(ctx.actor, args.projectId);
+    const orders = ov.orders.length ? `\nPurchases: ${ov.orders.map((o) => `${o.domain} (${o.status})`).join(", ")}` : "";
+    return { text: describeDomains(ov) + orders, data: { domains: ov.domains, orders: ov.orders, allLive: ov.allLive } };
+  },
+};
+
 const IMPLEMENTED: Tool[] = [
   magicStart,
   getOnboardingStatus,
@@ -1030,6 +1112,9 @@ const IMPLEMENTED: Tool[] = [
   getSetupStatusTool,
   resumeSetupTool,
   verifyInfrastructureTool,
+  checkDomainAvailabilityTool,
+  connectDomainTool,
+  checkDnsTool,
 ];
 
 /** Tools Claude sees: implemented AND live at the current stage per the catalogue. */

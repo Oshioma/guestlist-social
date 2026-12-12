@@ -145,6 +145,17 @@ only. The engine acts for the person who started/resumed a setup and checks
 before every step that they are still owner or admin. It can't approve
 anything: steps that need approval create a request and wait for a person.
 
+## Domains and purchases (Stage 7a)
+Connecting a domain only adds it to the customer's own Vercel project; Magic never edits DNS at
+another provider, and on Vercel DNS it only *adds* a record when nothing else uses that name.
+Buying a domain charges the customer, so it is an approval (`vercel.buy_domain`, risk high) that
+only a signed-in person with edit rights can approve; Claude can check availability but can't
+request a purchase (registration details are entered on the web page only). The purchase call is
+never retried, and the expected price is sent so Vercel refuses if the price changed. Registrant
+phone, email and address are kept only until the order is sent, then removed from the approval
+record (name and country remain for the audit trail). The HTTPS check contacts the customer's
+address only after Vercel reports that it points at the website, with redirects disabled.
+
 ## Rate limiting
 Postgres fixed-window limiter (`check_rate_limit`) on sign-up, sign-in and DNS
 lookups (web and MCP). Stage 2 adds: client registration 30/h per IP, token
