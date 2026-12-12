@@ -1,0 +1,171 @@
+// Review one approval request. This page shows exactly the plan that will
+// run; approving sends its fingerprint back, so a plan changed after the page
+// was opened is refused.
+
+import type { Metadata } from "next";
+import { notFound } from "next/navigation";
+import { requireMagicContext } from "@/lib/magic/server/context";
+import { MagicError, getProject, type Actor } from "@/lib/magic/server/projects";
+import { getApproval, isExpired } from "@/lib/magic/server/approvals";
+import { formatDate } from "../../../_components/status";
+import { ApprovalDecision } from "./ApprovalDecision";
+import type { SqlReview } from "@/lib/magic/sql-safety";
+
+export const dynamic = "force-dynamic";
+export const metadata: Metadata = { title: "Approve a change" };
+
+const STATUS_TEXT: Record<string, string> = {
+  approved: "Approved",
+  consumed: "Approved and carried out",
+  rejected: "Rejected",
+  expired: "Expired: ask again if you still want this",
+};
+
+export default async function ApprovalPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const ctx = await requireMagicContext(`/magic/approvals/${encodeURIComponent(id)}`);
+  const actor: Actor = { accountId: ctx.accountId, userId: ctx.user.id, supabase: ctx.supabase, plan: ctx.plan, canWrite: ctx.canWrite, via: "user" };
+  let a;
+  try {
+    a = await getApproval(actor, id);
+  } catch (e) {
+    if (e instanceof MagicError && e.code === "not_found") notFound();
+    throw e;
+  }
+  const project = a.project_id ? await getProject(actor, a.project_id).catch(() => null) : null;
+  const plan = a.plan as Record<string, unknown>;
+  const open = a.status === "pending" && !isExpired(a);
+  const status = a.status === "pending" && !open ? "expired" : a.status;
+
+  return (
+    <div className="mg-stack" style={{ maxWidth: 760 }}>
+      <div>
+        <p className="mg-faint" style={{ margin: 0 }}>
+          {project ? <a href={`/magic/projects/${project.id}`}>{project.name}</a> : "Workspace"} · requested {a.requested_via === "claude" ? "by Claude" : "on the web"} · {formatDate(a.created_at)}
+        </p>
+        <h1 style={{ margin: "4px 0" }}>{a.summary}</h1>
+        <span className={`mg-badge ${a.risk === "high" ? "bad" : a.risk === "medium" ? "warn" : ""}`}>{a.risk === "high" ? "Needs care" : a.risk === "medium" ? "Check before approving" : "Low risk"}</span>
+      </div>
+
+      {a.action === "supabase.create_database" && <CreateDatabase plan={plan} />}
+      {a.action === "supabase.apply_migration" && <Migration plan={plan} />}
+
+      <section className="mg-panel">
+        <div className="mg-panel-pad mg-stack">
+          {open ? (
+            ctx.canWrite ? (
+              <>
+                <p className="mg-faint" style={{ margin: 0 }}>
+                  Nothing has happened yet. Approving carries out exactly what&apos;s shown above, once. This request expires {formatDate(a.expires_at)}.
+                </p>
+                <ApprovalDecision
+                  id={a.id}
+                  fingerprint={String(plan.fingerprint ?? "")}
+                  projectId={a.project_id}
+                  approveLabel={a.action === "supabase.create_database" ? "Approve and create the database" : "Approve and apply the change"}
+                  danger={a.action === "supabase.apply_migration" && Boolean((plan.review as SqlReview | undefined)?.destructive)}
+                />
+              </>
+            ) : (
+              <p className="mg-faint" style={{ margin: 0 }}>A workspace owner or admin needs to approve this.</p>
+            )
+          ) : (
+            <>
+              <strong>{STATUS_TEXT[status] ?? status}</strong>
+              {a.decided_at && <span className="mg-faint">Decided {formatDate(a.decided_at)}</span>}
+              {a.error && <p style={{ color: "var(--red)", margin: 0 }}>It didn&apos;t complete: {a.error}</p>}
+              {project && (
+                <a href={`/magic/projects/${project.id}/database`} className="mg-btn mg-btn-sm" style={{ alignSelf: "flex-start" }}>
+                  Go to the database
+                </a>
+              )}
+            </>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function CreateDatabase({ plan }: { plan: Record<string, unknown> }) {
+  const steps = Array.isArray(plan.steps) ? (plan.steps as string[]) : [];
+  const costs = Array.isArray(plan.cost_notes) ? (plan.cost_notes as string[]) : [];
+  const baseline = Array.isArray(plan.baseline) ? (plan.baseline as { name: string; sql: string }[]) : [];
+  return (
+    <>
+      <section className="mg-panel">
+        <div className="mg-panel-head">
+          <h2>What Magic will do</h2>
+        </div>
+        <ol className="mg-panel-pad" style={{ margin: 0, paddingLeft: 36 }}>
+          {steps.map((s, i) => (
+            <li key={i}>{s}</li>
+          ))}
+        </ol>
+      </section>
+      <section className="mg-panel">
+        <div className="mg-panel-head">
+          <h2>Cost</h2>
+          <span className={`mg-badge ${plan.free ? "ok" : "warn"}`}>{plan.free ? "Free plan" : "May add a charge"}</span>
+        </div>
+        <ul className="mg-panel-pad" style={{ margin: 0, paddingLeft: 36 }}>
+          {costs.map((c, i) => (
+            <li key={i}>{c}</li>
+          ))}
+        </ul>
+      </section>
+      {baseline.length > 0 && (
+        <section className="mg-panel">
+          <div className="mg-panel-head">
+            <h2>Starter tables (exact SQL)</h2>
+          </div>
+          <div className="mg-panel-pad mg-stack">
+            {baseline.map((b) => (
+              <details key={b.name}>
+                <summary>
+                  <code>{b.name}</code>
+                </summary>
+                <pre style={{ whiteSpace: "pre-wrap", fontSize: 12, overflowX: "auto" }}>{b.sql}</pre>
+              </details>
+            ))}
+          </div>
+        </section>
+      )}
+    </>
+  );
+}
+
+function Migration({ plan }: { plan: Record<string, unknown> }) {
+  const review = plan.review as SqlReview | undefined;
+  return (
+    <>
+      {typeof plan.explanation === "string" && plan.explanation && (
+        <section className="mg-panel">
+          <div className="mg-panel-pad">{plan.explanation}</div>
+        </section>
+      )}
+      {review && (
+        <section className="mg-panel">
+          <div className="mg-panel-head">
+            <h2>Magic&apos;s review</h2>
+          </div>
+          <ul className="mg-panel-pad" style={{ margin: 0, paddingLeft: 36 }}>
+            {review.findings.map((f, i) => (
+              <li key={i} style={{ color: f.level === "danger" ? "var(--red)" : undefined }}>
+                {f.message}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      <section className="mg-panel">
+        <div className="mg-panel-head">
+          <h2>Exact SQL: “{String(plan.name)}”</h2>
+        </div>
+        <pre className="mg-panel-pad" style={{ whiteSpace: "pre-wrap", fontSize: 12, margin: 0, overflowX: "auto" }}>
+          {String(plan.sql ?? "")}
+        </pre>
+      </section>
+    </>
+  );
+}

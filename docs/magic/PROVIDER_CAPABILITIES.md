@@ -428,6 +428,29 @@ Sources: https://vercel.com/docs/plans/hobby and https://vercel.com/docs/limits/
 
 ### 4. Supabase Management API
 
+> **Re-verified 2026-12-12 for Stage 5** (supabase.com/docs: OAuth integration
+> guide; API reference pages for create project, api-keys, migrations,
+> read-only query, auth config, organization, token, revoke; billing). Changes
+> from the Stage 1 notes below:
+> * Token endpoint client auth: the guide says HTTP Basic, the API reference
+>   lists body fields. **Disagreement**; Magic sends Basic, retries with body
+>   credentials on `invalid_client`.
+> * Access token lifetime: still **UNVERIFIED** (the reference example value
+>   is a placeholder). Refresh rotation: **not stated**.
+> * Revoke: `POST /v1/oauth/revoke` {client_id, client_secret, refresh_token}
+>   → 204, marked experimental.
+> * `POST /v1/projects`: `region` is now **deprecated** in favour of
+>   `region_selection` (shape not rendered in the docs). Responses: 201, 401,
+>   402, 403, 429. The database password can't be retrieved later.
+> * API keys: `?reveal=true` is needed to get key values; types are
+>   `publishable`, `secret`, `legacy`. Publishable keys are browser-safe
+>   (RLS-limited); secret keys are backend-only. Legacy anon/service_role keys
+>   are being deprecated in early 2027.
+> * Read-only query is Beta; entity references must be schema-qualified.
+> * `uri_allow_list` is a string; its separator isn't documented.
+> * Organization plan: `GET /v1/organizations/{slug}` → `plan` in
+>   free/pro/team/enterprise/platform.
+
 #### Auth
 Sources: https://supabase.com/docs/guides/integrations/build-a-supabase-oauth-integration and https://supabase.com/docs/reference/api/introduction
 - **OAuth app registration:** in Org settings, OAuth Apps, "Publish OAuth app". The app belongs to an org. A review or approval requirement is not stated.

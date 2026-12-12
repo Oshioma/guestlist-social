@@ -38,6 +38,19 @@ import {
   type DeploymentInfo,
   type HostingInfo,
 } from "@/lib/magic/server/vercel";
+import {
+  advanceDatabase,
+  checkDatabaseSecurity,
+  disconnectSupabase,
+  getDatabaseSchema,
+  requestDatabase,
+  requestMigration,
+  type DatabaseInfo,
+  type SecurityFinding,
+  type TableInfo,
+} from "@/lib/magic/server/supabase";
+import { rejectApproval } from "@/lib/magic/server/approvals";
+import { approveAndRun } from "@/lib/magic/server/approval-run";
 import { detectDnsProvider, type DnsDetection } from "@/lib/magic/dns/detect";
 import { safeErrorMessage } from "@/lib/magic/redact";
 import type { OnboardingStepId } from "@/lib/magic/requirements";
@@ -403,5 +416,98 @@ export async function buildLogsAction(projectId: string, deploymentId: string): 
     }
     const r = await getBuildLogs(actor, String(projectId), String(deploymentId).slice(0, 80));
     return { state: r.state, lines: r.lines };
+  });
+}
+
+// ── Stage 5: Supabase + approvals ──────────────────────────────────────────
+
+const isUuid = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f-]{36}$/i.test(v);
+
+export async function disconnectSupabaseAction(formData: FormData): Promise<void> {
+  const ctx = await getMagicContextForAction();
+  if (!ctx) redirect("/magic/sign-in?next=/magic/connect");
+  const connectionId = String(formData.get("connectionId") ?? "");
+  if (ctx.canWrite && isUuid(connectionId)) await disconnectSupabase(ctx.accountId, ctx.user.id, connectionId);
+  revalidatePath("/magic/connect");
+  redirect("/magic/connect?supabase=disconnected");
+}
+
+/** Ask for a database: creates an approval request (nothing at Supabase yet) and returns where to review it. */
+export async function requestDatabaseAction(projectId: string, organizationSlug?: string): Promise<Result<{ approvalId: string }>> {
+  return withActor(async (actor, ctx) => {
+    if (!(await checkRateLimits([{ key: `magic-db-request:${ctx.accountId}`, limit: 10, windowSeconds: 3600 }]))) {
+      throw new MagicError("limit_reached", "Too many database requests in the last hour. Please wait a little.");
+    }
+    const slug = typeof organizationSlug === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(organizationSlug) ? organizationSlug : undefined;
+    const { approval } = await requestDatabase(actor, String(projectId), { organizationSlug: slug });
+    revalidatePath("/magic", "layout");
+    return { approvalId: approval.id };
+  });
+}
+
+export async function advanceDatabaseAction(projectId: string): Promise<Result<DatabaseInfo | null>> {
+  return withActor(async (actor, ctx) => {
+    if (!(await checkRateLimits([{ key: `magic-db-advance:${ctx.user.id}`, limit: 30, windowSeconds: 600 }]))) {
+      throw new MagicError("limit_reached", "Please wait a minute before checking again.");
+    }
+    const db = await advanceDatabase(actor, String(projectId));
+    revalidatePath(`/magic/projects/${projectId}`, "layout");
+    return db;
+  });
+}
+
+export async function databaseSchemaAction(projectId: string): Promise<Result<{ tables: TableInfo[] }>> {
+  return withActor(async (actor, ctx) => {
+    if (!(await checkRateLimits([{ key: `magic-db-read:${ctx.user.id}`, limit: 30, windowSeconds: 600 }]))) {
+      throw new MagicError("limit_reached", "Please wait a minute before loading the tables again.");
+    }
+    const { tables } = await getDatabaseSchema(actor, String(projectId));
+    return { tables };
+  });
+}
+
+export async function databaseSecurityAction(projectId: string): Promise<Result<{ tables: number; findings: SecurityFinding[] }>> {
+  return withActor(async (actor, ctx) => {
+    if (!(await checkRateLimits([{ key: `magic-db-read:${ctx.user.id}`, limit: 30, windowSeconds: 600 }]))) {
+      throw new MagicError("limit_reached", "Please wait a minute before checking again.");
+    }
+    if (!actor.canWrite) throw new MagicError("forbidden", "Your role on this workspace can view but not change websites.");
+    const r = await checkDatabaseSecurity(actor, String(projectId));
+    revalidatePath(`/magic/projects/${projectId}`, "layout");
+    return r;
+  });
+}
+
+export async function requestMigrationAction(projectId: string, input: { name: string; sql: string; explanation?: string }): Promise<Result<{ approvalId: string }>> {
+  return withActor(async (actor, ctx) => {
+    if (!(await checkRateLimits([{ key: `magic-migration-request:${ctx.accountId}`, limit: 20, windowSeconds: 3600 }]))) {
+      throw new MagicError("limit_reached", "Too many database change requests in the last hour. Please wait a little.");
+    }
+    const parsed = z.object({ name: z.string().max(80), sql: z.string().max(60_000), explanation: z.string().max(2000).optional() }).safeParse(input);
+    if (!parsed.success) throw new MagicError("validation", "Check the change's name and SQL.");
+    const { approval } = await requestMigration(actor, String(projectId), parsed.data);
+    revalidatePath("/magic", "layout");
+    return { approvalId: approval.id };
+  });
+}
+
+export async function approveAction(approvalId: string, fingerprint: string): Promise<Result<{ projectId: string | null; result: Record<string, unknown> }>> {
+  if (!isUuid(approvalId) || typeof fingerprint !== "string" || !/^[0-9a-f]{64}$/.test(fingerprint)) return { ok: false, error: "Approval not found." };
+  return withActor(async (actor, ctx) => {
+    if (!(await checkRateLimits([{ key: `magic-approve:${ctx.user.id}`, limit: 20, windowSeconds: 600 }]))) {
+      throw new MagicError("limit_reached", "Please wait a minute before approving more changes.");
+    }
+    const { approval, result } = await approveAndRun(actor, approvalId, fingerprint);
+    revalidatePath("/magic", "layout");
+    return { projectId: approval.project_id, result };
+  });
+}
+
+export async function rejectAction(approvalId: string): Promise<Result<true>> {
+  if (!isUuid(approvalId)) return { ok: false, error: "Approval not found." };
+  return withActor(async (actor) => {
+    if (!(await rejectApproval(actor, approvalId))) throw new MagicError("validation", "This request was already decided or has expired.");
+    revalidatePath("/magic", "layout");
+    return true as const;
   });
 }

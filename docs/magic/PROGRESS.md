@@ -111,7 +111,7 @@ GitHub**. No real GitHub account has been used yet, so nothing here is ✅.
    `MAGIC_GITHUB_WEBHOOK_SECRET` and `MAGIC_ENCRYPTION_KEY` in Vercel (Production) and redeploy.
 3. `/magic/connect` → Connect GitHub → install → open a project → Infrastructure → Create repository.
 
-## Stage 4: Vercel (this PR)
+## Stage 4: Vercel (PR #447, merged)
 
 | Item | Status | Notes |
 |---|---|---|
@@ -159,4 +159,52 @@ Magic).
 3. `/magic/connect` → Connect Vercel → project → Infrastructure → Put it on Vercel.
    If asked, install Vercel's GitHub app on the repository owner and press it again.
 
-## Next: Stage 5 (Supabase)
+## Stage 5: Supabase + approvals (this PR)
+
+| Item | Status | Notes |
+|---|---|---|
+| Schema (`20261210_magic_supabase.sql`): one live database per website, one pending "create database" request per website, approval outcome columns, setup lease | 🧪 | Applies + replays; `supabase_db_rls.sql`: race guards hold; members read only their own approvals and can't create or approve them; database passwords invisible to browsers |
+| Connect Supabase (OAuth + PKCE S256, one organization per grant) | 🧪 | State bound to user + account; code only exchanged with a valid state + verifier; two workspaces may each hold their own grant to the same organization |
+| Token renewal under a DB lease; new refresh token always stored | 🧪 | Service e2e: two concurrent requests → one renewal; works with or without rotation |
+| **Approvals** (`/magic/approvals/[id]`) | 🧪 | Claude and the web app can only *ask*. A person with edit rights approves on the page; the request is consumed atomically, once, unexpired, and only if its fingerprint matches what the page showed. Claude connections can never approve |
+| Plan a database: organization plan + free-project check + cost notes | 🧪 | Free org with two active projects → blocked with a plain explanation (paused projects don't count); paid org → "adds a monthly charge" |
+| Create database (approved only): password generated + stored encrypted **before** the API call; crash-safe adopt | 🧪 | Service e2e against a fake Supabase API: one project, retry adopts, quota error leaves nothing behind |
+| Setup steps, re-run until done: keys → Vercel settings → sign-in URLs → starter tables → redeploy | 🧪 | Only the URL and the **publishable** key go to Vercel; secret/service-role keys are never read into Magic's records or copied anywhere. Starter table (`profiles`) has RLS and own-row policies |
+| Tables view + security check (RLS off, locked, open-to-anon rules) → Security findings, auto-resolved when fixed | 🧪 | Runs as Supabase's read-only user |
+| Database changes: SQL review (deletes, RLS off, tables without RLS, open grants) → approval → applied exactly as shown | 🧪 | Refused if the website's database changed since the request; expired/rejected requests can't run |
+| Disconnect | 🧪 | Revokes the grant at Supabase (experimental endpoint, best effort), deletes sign-in tokens, keeps the database password |
+| UI: Supabase card on Connections, Database page (setup progress with auto-check, tables, security, change form with auto-saved draft), approval page, dashboard "Approval needed" links | 🧪 | Type-checked and built; not clicked through against real Supabase |
+| MCP (live stage 5): `magic_get_database`, `magic_create_database`, `magic_get_database_schema`, `magic_check_database_security`, `magic_plan_migration`, `magic_get_approval`; Supabase in `magic_check_connections` and `magic_get_infrastructure` | 🧪 | `magic_plan_migration` is now a *write* (it creates a request); `magic_apply_migration` moves to Stage 6 workflows |
+| Against a real Supabase organization | ⏳ | Needs Magic's Supabase OAuth app created and its env vars set |
+
+"🧪" for Stage 5 means unit tests plus a service-level run against local
+Postgres and **in-process fake Supabase and Vercel APIs**. No real Supabase
+organization has been used yet.
+
+**To confirm on the first real connection** (Supabase's docs are silent or
+disagree): whether the token endpoint wants client credentials as HTTP Basic
+(the guide) or in the body (the API reference). Magic sends Basic and retries
+once with body credentials on `invalid_client`. Also: the access token
+lifetime (Magic honours `expires_in`, else assumes 50 minutes), whether refresh
+tokens rotate (Magic stores whatever comes back), the exact free-plan error
+text (Magic treats 402 and "limit/maximum/quota" 400s as the free-plan limit),
+and whether `uri_allow_list` accepts the single `https://site/**` entry Magic
+sends. Projects are created without a region, so Supabase picks its default;
+`region` is deprecated and the new `region_selection` shape isn't documented.
+
+### Verification run (Stage 5)
+
+* `npx tsc --noEmit`: clean · `npm run build`: success · HTTP smoke on `next start` (signed-out redirects, unbuilt providers 404)
+* `npm run test:magic`: 72/72 · `npm run test:magic:db`: 5 SQL suites pass
+* Service e2e (not committed): Supabase 13/13, Vercel 14/14 and GitHub 11/11 (re-run)
+
+### To activate Stage 5
+
+1. In a Supabase organization you control, open Organization settings → OAuth Apps → Add application.
+   Redirect URI `https://guestlistsocial.com/api/magic/oauth/supabase/callback`. Scopes: Organizations (read),
+   Projects (read/write), Database (read/write), Auth (read/write), Secrets (read).
+2. Set `MAGIC_SUPABASE_OAUTH_CLIENT_ID` and `MAGIC_SUPABASE_OAUTH_CLIENT_SECRET` in Vercel (Production) and redeploy.
+3. `/magic/connect` → Connect Supabase → choose the organization → project → Database → Set up a database →
+   review the cost and approve.
+
+## Next: Stage 6 (Workflow engine)

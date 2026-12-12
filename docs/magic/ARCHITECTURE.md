@@ -227,6 +227,36 @@ Decisions:
 * **Disconnect** deletes Magic's token and never uninstalls the integration,
   because uninstalling could remove integration-owned settings from a live site.
 
+## 7c. Supabase (Stage 5)
+
+* **Identity:** Magic's OAuth app (PKCE S256). The customer picks one
+  organization on Supabase's consent screen; the connection stores it
+  (`external_account_id` = org slug). Access tokens are renewed with the
+  refresh token under the same DB lease GitHub uses.
+* **Approvals first:** `requestDatabase` checks the org's plan
+  (`GET /v1/organizations/{slug}`) and its active projects, blocks a free org
+  already at two active projects, and creates a `magic_approvals` row with the
+  cost notes, steps and the exact starter SQL. Nothing exists at Supabase yet.
+* **Create (approved):** record `creating` + store an encrypted generated
+  password → adopt a same-named project in the org or `POST /v1/projects`
+  (no region: Supabase's default) → poll `GET /v1/projects/{ref}` on page view,
+  "Check progress", or `magic_create_database` until `ACTIVE_HEALTHY`.
+* **Finish steps** (tracked in resource metadata, re-run until done, one
+  runner at a time via `lease_until`): publishable key
+  (`/api-keys?reveal=true`) → Vercel env `NEXT_PUBLIC_SUPABASE_URL` +
+  `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` → auth `site_url` + `uri_allow_list`
+  (`PATCH /config/auth`) → starter migration(s) (`POST /database/migrations`)
+  → redeploy. The database is `active` once keys and starter tables are done;
+  Vercel/auth steps that were skipped (no hosting/live URL yet) are retried on
+  later checks.
+* **Reads:** schema via `POST /database/query/read-only`
+  (`supabase_read_only_user`); security findings upserted into
+  `magic_security_findings` (`db.*` codes) and resolved when fixed.
+* **Changes:** `requestMigration` → review + approval → `runApprovedMigration`
+  applies the stored SQL to the stored project ref only.
+* **Disconnect** revokes the grant (`POST /v1/oauth/revoke`, experimental) and
+  deletes sign-in tokens; databases keep running.
+
 ## 8. Project intelligence
 
 `magic_project_context` (summary, architecture, decisions, known issues,

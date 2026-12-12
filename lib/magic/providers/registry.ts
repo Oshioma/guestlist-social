@@ -48,12 +48,13 @@ const REQUIREMENTS: Record<MagicProviderId, Requirement> = {
   supabase: {
     env: ["MAGIC_SUPABASE_OAUTH_CLIENT_ID", "MAGIC_SUPABASE_OAUTH_CLIENT_SECRET"],
     steps: [
-      "In a Supabase organisation you control (not the one hosting this app's data, ideally), open Settings → OAuth Apps → Add application.",
-      "Redirect URI: https://guestlistsocial.com/api/magic/oauth/supabase/callback.",
-      "Scopes: Organizations (read), Projects (read-write), Database (read-write), Auth (read-write), Secrets (read).",
-      "Copy the client ID and secret into Vercel env.",
+      "In a Supabase organization you control (ideally not the one hosting this app's data), open Organization settings → OAuth Apps → Add application.",
+      "Redirect URI: https://guestlistsocial.com/api/magic/oauth/supabase/callback (exactly; Supabase compares it character for character).",
+      "Scopes: Organizations (read), Projects (read and write), Database (read and write), Auth (read and write), Secrets (read). Scopes are fixed on the app; they can't be requested per sign-in.",
+      "Copy the client ID and client secret into Vercel env as MAGIC_SUPABASE_OAUTH_CLIENT_ID and MAGIC_SUPABASE_OAUTH_CLIENT_SECRET, then redeploy.",
+      "Note: Supabase's Management API rate limit (120 requests per minute per endpoint) is shared by every customer using this OAuth app.",
     ],
-    implemented: false,
+    implemented: true,
   },
   resend: {
     env: ["MAGIC_RESEND_OAUTH_CLIENT_ID"],

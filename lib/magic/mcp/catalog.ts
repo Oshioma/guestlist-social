@@ -55,9 +55,12 @@ export const MAGIC_TOOLS: readonly MagicToolInfo[] = [
   t("magic_get_runtime_errors", "Development", 8, "read", "Recent runtime errors."),
   t("magic_rollback_deployment", "Development", 8, "sensitive", "Roll back to a previous deployment (requires approval)."),
   // Database
+  t("magic_get_database", "Database", 5, "read", "The website's Supabase database and how far its setup has got."),
+  t("magic_create_database", "Database", 5, "write", "Ask the user to approve creating the website's Supabase database (shows the cost first); continues an approved setup."),
   t("magic_get_database_schema", "Database", 5, "read", "Tables, columns and security policies."),
-  t("magic_plan_migration", "Database", 5, "read", "Prepare a database change and explain its impact."),
-  t("magic_apply_migration", "Database", 5, "sensitive", "Apply an approved database change."),
+  t("magic_plan_migration", "Database", 5, "write", "Propose a database change: Magic reviews the SQL and asks the user to approve it before it runs."),
+  t("magic_get_approval", "Database", 5, "read", "Whether the user has approved a request, and what happened when it ran."),
+  t("magic_apply_migration", "Database", 6, "sensitive", "Apply an approved database change as part of a setup workflow."),
   t("magic_check_database_security", "Database", 5, "read", "Check row-level security on every table."),
   t("magic_get_database_health", "Database", 8, "read", "Database status and usage."),
   // Domains — "Magic Domain" (Vercel-first)
@@ -106,4 +109,4 @@ export function toolsAvailableAtStage(stage: number): MagicToolInfo[] {
 }
 
 /** Current build stage of the MCP server. Bumped as stages ship. */
-export const MAGIC_MCP_LIVE_STAGE = 4;
+export const MAGIC_MCP_LIVE_STAGE = 5;

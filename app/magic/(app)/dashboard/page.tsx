@@ -31,7 +31,7 @@ export default async function DashboardPage() {
   const todo: { title: string; body: string; href: string; cta: string }[] = [];
   const draft = projects.find((p) => p.status === "onboarding");
   if (draft) todo.push({ title: `Finish describing ${draft.name}`, body: "A few quick questions left.", href: `/magic/onboarding?project=${draft.id}`, cta: "Continue" });
-  for (const a of approvals) todo.push({ title: "Approval needed", body: a.summary as string, href: `/magic/projects/${a.project_id}`, cta: "Review" });
+  for (const a of approvals) todo.push({ title: "Approval needed", body: a.summary as string, href: `/magic/approvals/${a.id}`, cta: "Review" });
   const planned = projects.find((p) => p.status === "planned");
   if (planned && connections.filter((c) => c.status === "connected").length === 0)
     todo.push({ title: "Connect your accounts", body: `${planned.name} is ready to set up once your accounts are connected.`, href: "/magic/connect", cta: "Connect" });
