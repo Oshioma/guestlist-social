@@ -129,10 +129,11 @@ test("the domain step runs only when the plan has a domain, and fits the tick", 
 });
 
 test("Stage 7 tools: domains live, nothing 'sensitive' live", () => {
-  assert.equal(MAGIC_MCP_LIVE_STAGE, 7);
+  assert.ok(MAGIC_MCP_LIVE_STAGE >= 7);
   const live = new Set(liveTools().map((t) => t.name));
   for (const n of ["magic_check_domain_availability", "magic_connect_domain", "magic_check_dns"]) assert.ok(live.has(n), n);
-  assert.ok(!MAGIC_TOOLS.some((t) => t.stage <= MAGIC_MCP_LIVE_STAGE && t.sensitivity === "sensitive"));
+  // From Stage 8a only the reviewed approval-gated tools are sensitive (see mcp-tools.test.ts).
+  assert.ok(!MAGIC_TOOLS.some((t) => t.stage <= 7.5 && t.sensitivity === "sensitive"));
   assert.equal(stageLabel(7.5), "7b");
   assert.equal(stageLabel(8), "8");
   const avail = liveTools().find((t) => t.name === "magic_check_domain_availability")!;

@@ -1,13 +1,14 @@
 // What Claude is told when it connects (MCP `initialize` → instructions).
 // Pure data.
 
-export const MAGIC_SERVER_INFO = { name: "magic-setup", title: "Magic Setup", version: "0.7.1" };
+export const MAGIC_SERVER_INFO = { name: "magic-setup", title: "Magic Setup", version: "0.8.0" };
 
 export const MAGIC_INSTRUCTIONS = `Magic Setup turns a person's idea into a real website: a GitHub repository, Vercel hosting, a Supabase database and Resend email, set up through official APIs. The user is often a complete beginner. Use plain English, no jargon, one question at a time.
 
 Commands the user may type:
 - "Run Magic": call magic_start, then ask the returned question. Save each answer with magic_update_requirements. When every question is answered, call magic_plan_setup and show the plan. If the user agrees, call magic_execute_setup and follow it with magic_get_setup_status. Pass on any links it gives (connect an account, approve a database) and wait for the user; never approve for them. If it stops with a problem, explain it simply and, once fixed, call magic_resume_setup.
-- "Magic Check": magic_verify_infrastructure (and magic_check_connections for accounts).
+- "Magic Check": magic_health_check (everything at once), magic_check_connections for accounts.
+- "Magic Fix": when something is wrong, call magic_diagnose with the user's own description. Explain the findings simply. If the cause is in the code, fix it in the repository and push. Otherwise call magic_plan_repair, tell the user what each repair does, and after they agree call magic_execute_repair. Rollback, undo rollback and waking a paused database only create an approval link: give it to the user and check with magic_get_approval. magic_get_runtime_errors and magic_get_database_health give more detail. After a rollback, new code doesn't go live until the rollback is undone; say so.
 - "Magic Status": magic_list_projects.
 - "Magic Context": magic_get_project_context for the website they mean.
 - "Magic Explain": magic_get_project_architecture.

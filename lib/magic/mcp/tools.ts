@@ -54,6 +54,10 @@ import { getSetupStatus, nudgeSetup, resumeSetup, runDueJobs, startSetup, type S
 import { httpCheck, missingConnections, safeLiveUrl } from "../workflow/steps";
 import { checkDomainAvailability, checkDomains, connectDomain, describeDomains, getProjectDomains } from "../server/domains";
 import { checkEmail, configureEmail, describeEmail, getProjectEmail, sendTestEmail, type EmailView } from "../server/email";
+import { diagnose, executeRepairs, getRuntimeErrors, planRepair, runHealthCheck } from "../server/health";
+import { requestProductionChange } from "../server/vercel";
+import { getDatabaseHealth } from "../server/supabase";
+import { STATUS_MARK, STATUS_WORD, describeHealth, planRepairs, type PlannedRepair, type RepairKind } from "../maintenance";
 import { MAGIC_MCP_LIVE_STAGE, MAGIC_TOOLS } from "./catalog";
 import { ToolError, type ToolDef, type ToolOutput } from "./jsonrpc";
 
@@ -1160,6 +1164,172 @@ const sendTestEmailTool: Tool = {
   },
 };
 
+// ── Stage 8a: maintenance ───────────────────────────────────────────────────
+
+const REPAIR_KINDS = ["redeploy", "rollback", "undo_rollback", "restore_database", "continue_database_setup", "recheck_domains", "recheck_email", "resume_setup", "reconnect"] as const;
+
+function healthPage(origin: string, projectId: string) {
+  return `${origin}/magic/projects/${projectId}/health`;
+}
+
+function repairLines(repairs: PlannedRepair[]): string[] {
+  if (!repairs.length) return ["No repairs needed."];
+  const how: Record<PlannedRepair["mode"], string> = { auto: "Magic can do this now", approval: "needs the user's approval", manual: "only the user can do this" };
+  return ["Suggested repairs:", ...repairs.map((r) => `- ${r.kind} — ${r.title} (${how[r.mode]}). ${r.explain}`)];
+}
+
+const healthCheckTool: Tool = {
+  name: "magic_health_check",
+  title: "Check the website's health",
+  description:
+    "Run a health check across everything the website uses: connected accounts, the GitHub repository, Vercel hosting (latest deployment, rollbacks), the live address, each domain and its HTTPS, the Supabase database (paused? services healthy? size) and email. Reads only from the platforms; records the result in Magic. Use for \"Magic Check\".",
+  input: z.object({ projectId }),
+  scope: "magic:read",
+  readOnly: true,
+  openWorld: true,
+  timeoutMs: 55_000,
+  handler: async (args: { projectId: string }, ctx) => {
+    if (!(await checkRateLimit(`magic-health:${ctx.actor.accountId}`, 20, 600))) throw new ToolError("Checked very recently. Try again in a minute.");
+    const report = await runHealthCheck(ctx.actor, args.projectId);
+    const repairs = planRepairs(report.checks);
+    return {
+      text: [describeHealth(report), ...(repairs.length ? repairLines(repairs) : []), `Health page: ${healthPage(ctx.origin, args.projectId)}`].join("\n"),
+      data: { report, repairs },
+    };
+  },
+};
+
+const diagnoseTool: Tool = {
+  name: "magic_diagnose",
+  title: "Diagnose a problem",
+  description:
+    "Work out why something is wrong. Runs a fresh health check, focuses on the parts the user's description points at, reads the failed build's log for known causes (missing package, type error, missing setting…) and groups recent runtime errors from the live version. Returns evidence and suggested repairs; changes nothing outside Magic. Pass the user's own words as `problem`.",
+  input: z.object({ projectId, problem: z.string().trim().max(500).optional().describe("The user's description, e.g. \"sign-up emails never arrive\".") }),
+  scope: "magic:read",
+  readOnly: true,
+  openWorld: true,
+  timeoutMs: 58_000,
+  handler: async (args: { projectId: string; problem?: string }, ctx) => {
+    if (!(await checkRateLimit(`magic-diagnose:${ctx.actor.accountId}`, 10, 600))) throw new ToolError("Diagnosed very recently. Try again in a minute.");
+    const d = await diagnose(ctx.actor, args.projectId, args.problem);
+    const lines: string[] = [`Overall: ${STATUS_WORD[d.report.overall]}`];
+    if (d.areas.length) lines.push(`The description points at: ${d.areas.join(", ")}.`);
+    lines.push(...(d.focus.length ? d.focus.map((c) => `${STATUS_MARK[c.status]} ${c.title}: ${c.detail}`) : ["Every check passed."]));
+    if (d.buildClues.length) lines.push(`Failed build ${d.buildDeploymentId}:`, ...d.buildClues.map((c) => `- ${c.title}. ${c.hint}\n  Log: ${c.line}`));
+    if (d.runtime?.errors.length) lines.push(`Runtime errors (${d.runtime.note}):`, ...d.runtime.errors.map((e) => `- ×${e.count} ${e.message}${e.paths.length ? ` (on ${e.paths.join(", ")})` : ""}`));
+    else if (d.runtime) lines.push(d.runtime.note);
+    else if (d.runtimeProblem) lines.push(`Runtime logs: ${d.runtimeProblem}`);
+    lines.push(...repairLines(d.repairs));
+    lines.push("If the cause is in the website's code, fix it in the repository and push; Vercel publishes automatically (unless the site is rolled back).");
+    return { text: lines.join("\n"), data: { overall: d.report.overall, areas: d.areas, focus: d.focus, buildClues: d.buildClues, runtime: d.runtime, repairs: d.repairs } };
+  },
+};
+
+const planRepairTool: Tool = {
+  name: "magic_plan_repair",
+  title: "Plan repairs",
+  description:
+    "List what Magic can do about the website's current problems, based on a health check from the last 10 minutes (or a fresh one). Each repair says whether Magic can do it now, needs the user's approval (rollback, undo rollback, waking a paused database) or only the user can do it (reconnecting an account). Changes nothing; carry repairs out with magic_execute_repair after the user agrees.",
+  input: z.object({ projectId }),
+  scope: "magic:read",
+  readOnly: true,
+  openWorld: true,
+  timeoutMs: 55_000,
+  handler: async (args: { projectId: string }, ctx) => {
+    if (!(await checkRateLimit(`magic-health:${ctx.actor.accountId}`, 20, 600))) throw new ToolError("Checked very recently. Try again in a minute.");
+    const { report, repairs } = await planRepair(ctx.actor, args.projectId);
+    return { text: [`Based on the health check at ${report.checkedAt}: ${STATUS_WORD[report.overall]}.`, ...repairLines(repairs)].join("\n"), data: { checkedAt: report.checkedAt, repairs } };
+  },
+};
+
+const executeRepairTool: Tool = {
+  name: "magic_execute_repair",
+  title: "Carry out repairs",
+  description:
+    "Carry out repairs from magic_plan_repair that the user agreed to. A fresh health check decides what's still needed; anything not needed is skipped. Safe repairs (publish again, finish database setup, re-check domain or email, continue the setup) run now. Rollback, undo rollback and waking a database only create an approval request: give the user the link and never say it's done until magic_get_approval says so. Ask the user before calling.",
+  input: z.object({
+    projectId,
+    repairs: z.array(z.enum(REPAIR_KINDS)).min(1).max(6).describe("Repair kinds from magic_plan_repair."),
+    deploymentId: z.string().regex(/^dpl_[A-Za-z0-9]+$/).optional().describe("For rollback only: which earlier deployment (default: the previous working one)."),
+  }),
+  scope: "magic:write",
+  readOnly: false,
+  openWorld: true,
+  timeoutMs: 58_000,
+  handler: async (args: { projectId: string; repairs: RepairKind[]; deploymentId?: string }, ctx) => {
+    if (!(await checkRateLimit(`magic-repair:${ctx.actor.accountId}`, 10, 3600))) throw new ToolError("Too many repairs in the last hour. Try again later.");
+    const { results } = await executeRepairs(ctx.actor, args.projectId, args.repairs, { origin: ctx.origin, deploymentId: args.deploymentId });
+    if (results.some((r) => r.kickSetup)) nudgeAfter(ctx.actor.accountId, args.projectId);
+    const mark: Record<string, string> = { done: "✓", approval_needed: "⏸", manual: "→", not_needed: "–", failed: "✗" };
+    return {
+      text: results.map((r) => `${mark[r.outcome]} ${r.message}${r.approvalUrl ? ` Approve here: ${r.approvalUrl}` : ""}`).join("\n"),
+      data: { results },
+    };
+  },
+};
+
+const getRuntimeErrorsTool: Tool = {
+  name: "magic_get_runtime_errors",
+  title: "Recent runtime errors",
+  description: "Recent errors from the live website's server code (Vercel runtime logs for the live deployment), grouped by message with counts and the pages they happened on. Messages are redacted. Read-only.",
+  input: z.object({ projectId, deploymentId: z.string().regex(/^dpl_[A-Za-z0-9]+$/).optional().describe("Default: the version that's live now.") }),
+  scope: "magic:read",
+  readOnly: true,
+  openWorld: true,
+  timeoutMs: 30_000,
+  handler: async (args: { projectId: string; deploymentId?: string }, ctx) => {
+    if (!(await checkRateLimit(`magic-runtime:${ctx.actor.accountId}`, 20, 600))) throw new ToolError("Checked very recently. Try again in a minute.");
+    const v = await getRuntimeErrors(ctx.actor, args.projectId, { deploymentId: args.deploymentId });
+    const text = v.errors.length
+      ? [`${v.errors.length} kind${v.errors.length === 1 ? "" : "s"} of error in ${v.linesRead} log lines (${v.deploymentId}).`, ...v.errors.map((e) => `- ×${e.count} [${e.level}${e.statuses.length ? ` ${e.statuses.join("/")}` : ""}] ${e.message}${e.paths.length ? ` — ${e.paths.join(", ")}` : ""}`), v.note].join("\n")
+      : `No errors found. ${v.note}`;
+    return { text, data: v };
+  },
+};
+
+const getDatabaseHealthTool: Tool = {
+  name: "magic_get_database_health",
+  title: "Database health",
+  description: "The Supabase database's live status: running or paused, whether its services (database, sign-in, API, storage) are healthy, and its size. Read-only.",
+  input: z.object({ projectId }),
+  scope: "magic:read",
+  readOnly: true,
+  openWorld: true,
+  timeoutMs: 25_000,
+  handler: async (args: { projectId: string }, ctx) => {
+    const h = await getDatabaseHealth(ctx.actor, args.projectId);
+    if (!h) return { text: "This website doesn't have a database yet.", data: { database: null } };
+    const svc = h.services.length ? h.services.map((s) => `${s.name}: ${s.status === "ACTIVE_HEALTHY" ? "healthy" : s.status === "COMING_UP" ? "starting" : s.status === "UNHEALTHY" ? "not working" : "unknown"}${s.error ? ` (${s.error})` : ""}`).join(", ") : "not checked";
+    const state = h.state === "paused" ? "paused (use magic_plan_repair → restore_database to ask the user to wake it)" : h.state === "ready" ? "running" : (h.providerStatus ?? "unknown");
+    return { text: `${h.name}: ${state}. Services: ${svc}.${h.sizeBytes !== null ? ` Size: ${(h.sizeBytes / 1048576).toFixed(1)} MB.` : ""}`, data: h };
+  },
+};
+
+const rollbackTool: Tool = {
+  name: "magic_rollback_deployment",
+  title: "Roll back the live website",
+  description:
+    "Ask the user to approve putting an earlier working version back on the live website (default: the previous one), or with undo=true, to undo a rollback (put the newest working version back and turn automatic publishing on again). Creates an approval request only; nothing changes until the user approves at the link. After a rollback Vercel stops publishing new code until it's undone; tell the user. Free Hobby plans can only go back one version.",
+  input: z.object({
+    projectId,
+    deploymentId: z.string().regex(/^dpl_[A-Za-z0-9]+$/).optional().describe("Which earlier deployment to go back to (from magic_get_deployment_status). Default: the previous working one."),
+    undo: z.boolean().optional().describe("true to undo a rollback instead."),
+  }),
+  scope: "magic:write",
+  readOnly: false,
+  openWorld: true,
+  timeoutMs: 30_000,
+  handler: async (args: { projectId: string; deploymentId?: string; undo?: boolean }, ctx) => {
+    if (!(await checkRateLimit(`magic-rollback:${ctx.actor.accountId}`, 10, 3600))) throw new ToolError("Too many rollback requests in the last hour. Try again later.");
+    const { approval, reused, plan } = await requestProductionChange(ctx.actor, args.projectId, { mode: args.undo ? "promote" : "rollback", deploymentId: args.deploymentId });
+    const url = approvalUrl(ctx.origin, approval.id);
+    return {
+      text: [`${reused ? "This request was already waiting" : "Approval requested"}: ${approval.summary}.`, ...plan.warnings.map((w) => `Note: ${w}`), `Nothing has changed yet. The user approves here: ${url}`, "Check the result with magic_get_approval."].join("\n"),
+      data: { approvalId: approval.id, approvalUrl: url, plan },
+    };
+  },
+};
+
 const IMPLEMENTED: Tool[] = [
   magicStart,
   getOnboardingStatus,
@@ -1197,6 +1367,13 @@ const IMPLEMENTED: Tool[] = [
   configureEmailTool,
   verifyEmailDomainTool,
   sendTestEmailTool,
+  healthCheckTool,
+  diagnoseTool,
+  planRepairTool,
+  executeRepairTool,
+  getRuntimeErrorsTool,
+  getDatabaseHealthTool,
+  rollbackTool,
 ];
 
 /** Tools Claude sees: implemented AND live at the current stage per the catalogue. */

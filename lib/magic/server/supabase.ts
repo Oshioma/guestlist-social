@@ -24,6 +24,7 @@ import { ProviderError } from "../providers/types";
 import { baselineMigrations, type BaselineMigration } from "../templates/supabase-baseline";
 import { reviewSql, type SqlReview } from "../sql-safety";
 import { randomToken } from "../crypto";
+import { redactString } from "../redact";
 import { putCredential, getCredential, deleteCredentials } from "./credentials";
 import { audit } from "./audit";
 import { MagicError, getProject, type Actor, type ProjectRow } from "./projects";
@@ -1093,4 +1094,128 @@ export async function configureAuthSmtp(
     toMagicError(e, "Couldn't update the database's sign-in email settings.");
   }
   return { status: "done", message: "Sign-in emails (confirmations and password resets) now go through Resend." };
+}
+
+// ── Stage 8a: database health + waking a paused database (approval) ─────────
+//
+// GET /v1/projects/{ref} (status), GET /v1/projects/{ref}/health?services=…
+// (per-service COMING_UP / ACTIVE_HEALTHY / UNHEALTHY) and the database size
+// through the read-only query endpoint. Restore = POST /v1/projects/{ref}/restore,
+// only after a person approves it.
+
+export type ServiceHealth = { name: string; status: "COMING_UP" | "ACTIVE_HEALTHY" | "UNHEALTHY" | "UNKNOWN"; error: string | null };
+
+export type DatabaseHealth = {
+  ref: string;
+  name: string;
+  providerStatus: string | null;
+  state: ReturnType<typeof mapProjectStatus>;
+  services: ServiceHealth[];
+  sizeBytes: number | null;
+  dashboardUrl: string;
+  checkedAt: string;
+};
+
+export const HEALTH_SERVICES = ["db", "auth", "rest", "storage"] as const;
+export const DB_SIZE_SQL = "select pg_database_size(current_database())::bigint as bytes";
+
+export function parseServiceHealth(data: unknown): ServiceHealth[] {
+  if (!Array.isArray(data)) return [];
+  return data
+    .filter((s): s is Record<string, unknown> => !!s && typeof s === "object" && typeof (s as Record<string, unknown>).name === "string")
+    .map((s) => ({
+      name: String(s.name),
+      status: s.status === "COMING_UP" || s.status === "ACTIVE_HEALTHY" || s.status === "UNHEALTHY" ? s.status : "UNKNOWN",
+      error: typeof s.error === "string" && s.error ? redactString(s.error).slice(0, 200) : null,
+    }));
+}
+
+export function parseDbSize(data: unknown): number | null {
+  const row = Array.isArray(data) ? (data[0] as Record<string, unknown> | undefined) : null;
+  const n = row ? Number(row.bytes) : NaN;
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+/** Live health of the website's database. Null when it has none yet. */
+export async function getDatabaseHealth(actor: Actor, projectId: string): Promise<DatabaseHealth | null> {
+  await getProject(actor, projectId);
+  const row = await dbResource(actor, projectId);
+  if (!row || !REF_RE.test(row.external_id)) return null;
+  const ref = row.external_id;
+  const { token } = await supabaseAccessToken(actor.accountId, row.connection_id);
+  let providerStatus: string | null = null;
+  try {
+    const { data } = await supabaseRequest<{ status?: string }>(token, "GET", `/v1/projects/${ref}`);
+    providerStatus = typeof data?.status === "string" ? data.status : null;
+  } catch (e) {
+    toMagicError(e, "Couldn't read the database's status from Supabase.");
+  }
+  const state = mapProjectStatus(providerStatus);
+  let services: ServiceHealth[] = [];
+  let sizeBytes: number | null = null;
+  if (state === "ready" || providerStatus === "ACTIVE_UNHEALTHY") {
+    const [h, size] = await Promise.all([
+      supabaseRequest<unknown>(token, "GET", `/v1/projects/${ref}/health?services=${HEALTH_SERVICES.join(",")}&timeout_ms=5000`, { retries: 1 }).catch(() => null),
+      supabaseRequest<unknown>(token, "POST", `/v1/projects/${ref}/database/query/read-only`, { body: { query: DB_SIZE_SQL }, retries: 1 }).catch(() => null),
+    ]);
+    services = h ? parseServiceHealth(h.data) : [];
+    sizeBytes = size ? parseDbSize(size.data) : null;
+  }
+  if (providerStatus && providerStatus !== row.metadata?.provider_status) {
+    await patchResource(actor, row.id, { metadata: { ...row.metadata, provider_status: providerStatus } });
+  }
+  return { ref, name: row.external_name ?? "database", providerStatus, state, services, sizeBytes, dashboardUrl: `${SUPABASE_DASHBOARD}/project/${ref}`, checkedAt: new Date().toISOString() };
+}
+
+/** Ask for approval to restore (un-pause) the website's paused Supabase project. */
+export async function requestDatabaseRestore(actor: Actor, projectId: string): Promise<{ approval: ApprovalRow; reused: boolean }> {
+  if (!actor.canWrite) throw new MagicError("forbidden", "Your role on this workspace can view but not change websites.");
+  const health = await getDatabaseHealth(actor, projectId);
+  if (!health) throw new MagicError("validation", "This website doesn't have a database yet.");
+  if (health.state !== "paused") throw new MagicError("validation", "The database isn't paused, so there's nothing to wake up.");
+  const row = await dbResource(actor, projectId);
+  return requestApproval(actor, {
+    projectId,
+    action: "supabase.restore_project",
+    risk: "medium",
+    summary: `Wake the paused database ${health.name}`,
+    plan: {
+      ref: health.ref,
+      name: health.name,
+      connection_id: row?.connection_id ?? null,
+      steps: [`Ask Supabase to restore the paused project ${health.name}. Your tables and data are kept.`, "It usually takes a few minutes to come back. Magic checks it on the Health page."],
+      cost_notes: [
+        "Restoring a free project doesn't add a charge by itself, but it counts towards your organization's two active free projects again. If you're at the limit, Supabase refuses until you pause another.",
+        "On a paid organization, an active project is billed by Supabase as usual.",
+      ],
+    },
+  });
+}
+
+/** Run an approved restore exactly as approved. */
+export async function runApprovedRestore(actor: Actor, approval: ApprovalRow): Promise<{ ref: string; status: string }> {
+  if (!approval.project_id) throw new MagicError("validation", "This approval isn't linked to a website.");
+  const ref = typeof approval.plan.ref === "string" && REF_RE.test(approval.plan.ref) ? approval.plan.ref : null;
+  const row = await dbResource(actor, approval.project_id);
+  if (!ref || !row || row.external_id !== ref) throw new MagicError("validation", "The website's database changed since this was requested. Nothing was changed; ask again.");
+  const { token } = await supabaseAccessToken(actor.accountId, row.connection_id);
+  try {
+    await supabaseRequest(token, "POST", `/v1/projects/${ref}/restore`);
+  } catch (e) {
+    if (e instanceof SupabaseApiError && e.status === 402) {
+      throw new MagicError("limit_reached", "Supabase won't restore this project on your organization's current plan (often the two-active-free-projects limit). Pause or delete a project you don't need, or upgrade, then ask again.");
+    }
+    toMagicError(e, "Couldn't ask Supabase to restore the database.");
+  }
+  await patchResource(actor, row.id, { metadata: { ...row.metadata, provider_status: "RESTORING" } });
+  await audit({
+    accountId: actor.accountId,
+    projectId: approval.project_id,
+    actorType: actor.via,
+    actorUserId: actor.userId,
+    action: "supabase.restore_project",
+    summary: `Asked Supabase to wake the paused database ${row.external_name ?? ref}`,
+    details: { ref, approval_id: approval.id },
+  });
+  return { ref, status: "restoring" };
 }

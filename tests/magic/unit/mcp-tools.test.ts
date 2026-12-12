@@ -12,12 +12,15 @@ test("every catalogued live tool is implemented, and nothing unlisted is adverti
   }
 });
 
+const APPROVAL_GATED = ["magic_rollback_deployment", "magic_execute_repair"];
+
 test("tool metadata matches the catalogue and produces valid object schemas", () => {
   for (const tool of liveTools()) {
     const cat = MAGIC_TOOLS.find((t) => t.name === tool.name)!;
     assert.equal(tool.readOnly, cat.sensitivity === "read", `${tool.name} readOnly vs catalog sensitivity`);
     assert.equal(tool.scope, tool.readOnly ? "magic:read" : "magic:write");
-    assert.notEqual(cat.sensitivity, "sensitive", "no approval-gated tool is live before the approval flow exists");
+    // "sensitive" tools may only ask for approval (Stage 8a): each must be on this reviewed list.
+    if (cat.sensitivity === "sensitive") assert.ok(APPROVAL_GATED.includes(tool.name), `${tool.name} is sensitive but not a reviewed approval-gated tool`);
     const listing = toolListing(tool);
     assert.equal(listing.inputSchema.type, "object");
     assert.ok(listing.description.length > 20);

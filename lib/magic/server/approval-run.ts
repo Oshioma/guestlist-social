@@ -4,7 +4,8 @@
 import "server-only";
 import { MagicError, type Actor } from "./projects";
 import { consumeApproval, finishApproval, type ApprovalRow } from "./approvals";
-import { runApprovedDatabase, runApprovedMigration } from "./supabase";
+import { runApprovedDatabase, runApprovedMigration, runApprovedRestore } from "./supabase";
+import { runApprovedProductionChange } from "./vercel";
 import { runApprovedPurchase } from "./domains";
 import { safeErrorMessage } from "../redact";
 
@@ -27,6 +28,16 @@ export async function approveAndRun(actor: Actor, id: string, fingerprint: strin
       case "vercel.buy_domain": {
         const o = await runApprovedPurchase(actor, approval);
         result = { domain: o.domain, status: o.status };
+        break;
+      }
+      case "vercel.set_production": {
+        const r = await runApprovedProductionChange(actor, approval);
+        result = { mode: r.mode, deployment: r.deploymentId, job_status: r.jobStatus };
+        break;
+      }
+      case "supabase.restore_project": {
+        const r = await runApprovedRestore(actor, approval);
+        result = { ref: r.ref, status: r.status };
         break;
       }
       default:

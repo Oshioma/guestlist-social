@@ -15,7 +15,7 @@
 
 import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { vercelConfig, VERCEL_GITHUB_APP_INSTALL_URL } from "../providers/vercel/config";
+import { vercelConfig, VERCEL_API, VERCEL_GITHUB_APP_INSTALL_URL } from "../providers/vercel/config";
 import { vercelRequest, VercelApiError } from "../providers/vercel/api";
 import { mintShortLivedToken, vercelInstallUrl, VercelOAuthError, type VercelInstallation } from "../providers/vercel/oauth";
 import { ProviderError } from "../providers/types";
@@ -23,6 +23,8 @@ import { redactString } from "../redact";
 import { putCredential, getCredential, deleteCredentials } from "./credentials";
 import { audit } from "./audit";
 import { MagicError, getProject, type Actor, type ProjectRow } from "./projects";
+import { requestApproval, type ApprovalRow } from "./approvals";
+import { productionState, type AliasRequest, type ProductionState } from "../maintenance";
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
@@ -878,4 +880,237 @@ export async function envSetByOthers(actor: Actor, projectId: string, key: strin
     .eq("source_provider", source)
     .limit(1);
   return !(ours ?? []).length;
+}
+
+// ── Stage 8a: production state, runtime logs, rollback (approval) ───────────
+//
+// Rollback = POST /v1/projects/{id}/rollback/{deploymentId}; undo = promote
+// (POST /v10/projects/{id}/promote/{deploymentId}). After a rollback Vercel
+// turns OFF auto-assignment of production domains, so new pushes don't go
+// live until someone promotes again; the approval page says so. State comes
+// from GET /v9/projects/{id}?rollbackInfo=true → lastAliasRequest.
+
+export type ProductionView = ProductionState & { deployments: DeploymentInfo[]; vercelProjectId: string; vercelProjectName: string | null };
+
+type VProjectRollback = { lastAliasRequest?: AliasRequest };
+
+/** What production serves right now, and which earlier deployments it could go back to. */
+export async function getProductionState(actor: Actor, projectId: string): Promise<ProductionView | null> {
+  await getProject(actor, projectId);
+  const row = await hostingResource(actor, projectId);
+  if (!row || row.status !== "active") return null;
+  try {
+    const { token, teamId, connection } = await vercelAccessToken(actor.accountId, row.connection_id);
+    const id = encodeURIComponent(row.external_id);
+    const [list, proj] = await Promise.all([
+      vercelRequest<{ deployments: VDeployment[] }>(token, "GET", `/v6/deployments?projectId=${id}&target=production&limit=20`, { teamId }),
+      vercelRequest<VProjectRollback>(token, "GET", `/v9/projects/${id}?rollbackInfo=true`, { teamId }),
+    ]);
+    const deployments = (list.data.deployments ?? []).map(deploymentFromApi);
+    for (const d of deployments) await recordDeployment(actor, projectId, connection.id, d);
+    const state = productionState(deployments, proj.data.lastAliasRequest);
+    return { ...state, deployments, vercelProjectId: row.external_id, vercelProjectName: row.external_name };
+  } catch (e) {
+    toMagicError(e, "Couldn't read the live website's deployments from Vercel.");
+  }
+}
+
+const RUNTIME_LOG_MAX_BYTES = 512 * 1024;
+
+/**
+ * Read the runtime-log stream for one deployment of this website for a few
+ * seconds (the endpoint streams; it is not paged) and return the raw text.
+ * Fixed host, the website's own Vercel project only, output redacted.
+ */
+export async function readRuntimeLogs(actor: Actor, projectId: string, deploymentId: string, opts: { windowMs?: number; fetchImpl?: typeof fetch } = {}): Promise<string> {
+  if (!/^dpl_[A-Za-z0-9]+$/.test(deploymentId)) throw new MagicError("validation", "That isn't a Vercel deployment id.");
+  await getProject(actor, projectId);
+  const row = await hostingResource(actor, projectId);
+  if (!row || row.status !== "active") throw new MagicError("validation", "This website isn't on Vercel yet.");
+  const { data: known } = await createAdminClient()
+    .from("magic_deployments")
+    .select("provider_deployment_id")
+    .eq("account_id", actor.accountId)
+    .eq("project_id", projectId)
+    .eq("provider_deployment_id", deploymentId)
+    .maybeSingle();
+  if (!known) throw new MagicError("not_found", "That deployment doesn't belong to this website.");
+  const { token, teamId } = await vercelAccessToken(actor.accountId, row.connection_id);
+  const url = new URL(`${VERCEL_API}/v1/projects/${encodeURIComponent(row.external_id)}/deployments/${encodeURIComponent(deploymentId)}/runtime-logs`);
+  if (url.origin !== VERCEL_API) throw new MagicError("internal", "Bad Vercel address.");
+  if (teamId) url.searchParams.set("teamId", teamId);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), opts.windowMs ?? 6_000);
+  let text = "";
+  try {
+    const res = await (opts.fetchImpl ?? fetch)(url.toString(), {
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/stream+json", "User-Agent": "Magic-Setup" },
+      signal: ctrl.signal,
+      redirect: "error",
+      cache: "no-store",
+    });
+    if (res.status === 401) throw new MagicError("internal", "Magic's access to Vercel has stopped working. Reconnect Vercel on the Connections page.");
+    if (res.status === 403) throw new MagicError("validation", "Vercel didn't let Magic read this website's runtime logs. Check the integration's access in Vercel → Settings → Integrations.");
+    if (res.status === 404 || res.status === 410) return "";
+    if (!res.ok || !res.body) throw new MagicError("internal", `Vercel didn't return the runtime logs (HTTP ${res.status}).`);
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += dec.decode(value, { stream: true });
+      if (text.length >= RUNTIME_LOG_MAX_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+    }
+  } catch (e) {
+    if (e instanceof MagicError) throw e;
+    if (!(e instanceof Error && e.name === "AbortError")) throw new MagicError("internal", "Couldn't reach Vercel for the runtime logs.");
+    // Window elapsed: keep what arrived.
+  } finally {
+    clearTimeout(timer);
+  }
+  return redactString(text);
+}
+
+export type ProductionChangePlan = {
+  mode: "rollback" | "promote";
+  vercel_project_id: string;
+  connection_id: string | null;
+  deployment_id: string;
+  from_deployment_id: string | null;
+  deployment_label: string;
+  deployment_created_at: string | null;
+  steps: string[];
+  warnings: string[];
+};
+
+function deploymentLabel(d: DeploymentInfo): string {
+  const msg = d.commitMessage?.split("\n")[0]?.slice(0, 80);
+  return msg ? `"${msg}"` : d.id;
+}
+
+/**
+ * Ask for approval to change what the live website serves. `rollback` goes
+ * back to an earlier working production deployment; `promote` puts the newest
+ * working one back (undoing a rollback, re-enabling automatic publishing).
+ */
+export async function requestProductionChange(actor: Actor, projectId: string, input: { mode: "rollback" | "promote"; deploymentId?: string | null }): Promise<{ approval: ApprovalRow; reused: boolean; plan: ProductionChangePlan }> {
+  if (!actor.canWrite) throw new MagicError("forbidden", "Your role on this workspace can view but not change websites.");
+  const prod = await getProductionState(actor, projectId);
+  if (!prod) throw new MagicError("validation", "This website isn't on Vercel yet.");
+  if (prod.changing) throw new MagicError("validation", "Vercel is already switching the live version. Wait a minute and check again.");
+  let target: DeploymentInfo | undefined;
+  if (input.mode === "rollback") {
+    const candidates = prod.rollbackTargets.map((t) => prod.deployments.find((d) => d.id === t.id)).filter((d): d is DeploymentInfo => !!d);
+    target = input.deploymentId ? candidates.find((d) => d.id === input.deploymentId) : candidates[0];
+    if (!target) {
+      throw new MagicError(
+        "validation",
+        input.deploymentId
+          ? "That deployment can't be rolled back to: it must be an earlier, working version of the live website."
+          : "There's no earlier working version of the live website to roll back to."
+      );
+    }
+  } else {
+    if (!prod.rolledBack) throw new MagicError("validation", "The live website isn't rolled back, so there's nothing to undo.");
+    target = prod.deployments.find((d) => d.id === (input.deploymentId ?? prod.newestReadyId));
+    if (!target || target.state !== "ready" || target.target !== "production") throw new MagicError("validation", "That deployment isn't a working version of the live website.");
+    if (target.id === prod.currentId) throw new MagicError("validation", "That version is already live.");
+  }
+  const row = await hostingResource(actor, projectId);
+  const label = deploymentLabel(target);
+  const plan: ProductionChangePlan =
+    input.mode === "rollback"
+      ? {
+          mode: "rollback",
+          vercel_project_id: prod.vercelProjectId,
+          connection_id: row?.connection_id ?? null,
+          deployment_id: target.id,
+          from_deployment_id: prod.currentId,
+          deployment_label: label,
+          deployment_created_at: target.createdAt,
+          steps: [`Point the live website at the earlier version ${label}.`, "Visitors see that version within a minute or so. Nothing is deleted."],
+          warnings: [
+            "Vercel switches off automatic publishing after a rollback: new code you push will NOT go live until you undo the rollback (Magic offers this on the Health page).",
+            "On Vercel's free Hobby plan you can only roll back to the version immediately before the current one.",
+            "Database changes are not rolled back. If the newer code changed the database, the older version must still work with it.",
+          ],
+        }
+      : {
+          mode: "promote",
+          vercel_project_id: prod.vercelProjectId,
+          connection_id: row?.connection_id ?? null,
+          deployment_id: target.id,
+          from_deployment_id: prod.currentId,
+          deployment_label: label,
+          deployment_created_at: target.createdAt,
+          steps: [`Put ${label} back on the live website.`, "Switch automatic publishing back on, so new code you push goes live again."],
+          warnings: ["Make sure the problem that caused the rollback is fixed in this version first."],
+        };
+  const summary = input.mode === "rollback" ? `Roll the live website back to ${label}` : `Undo the rollback: put ${label} back live`;
+  const { approval, reused } = await requestApproval(actor, { projectId, action: "vercel.set_production", risk: input.mode === "rollback" ? "high" : "medium", summary, plan });
+  return { approval, reused, plan };
+}
+
+function parseProductionPlan(p: Record<string, unknown>): ProductionChangePlan {
+  const mode = p.mode === "rollback" || p.mode === "promote" ? p.mode : null;
+  const dep = typeof p.deployment_id === "string" && /^dpl_[A-Za-z0-9]+$/.test(p.deployment_id) ? p.deployment_id : null;
+  const proj = typeof p.vercel_project_id === "string" && p.vercel_project_id ? p.vercel_project_id : null;
+  if (!mode || !dep || !proj) throw new MagicError("validation", "This approval request is incomplete. Ask again.");
+  return p as unknown as ProductionChangePlan;
+}
+
+/** Run an approved rollback/promote exactly as approved, then report Vercel's job status. */
+export async function runApprovedProductionChange(actor: Actor, approval: ApprovalRow, opts: { pollMs?: number } = {}): Promise<{ mode: string; deploymentId: string; jobStatus: string }> {
+  if (!approval.project_id) throw new MagicError("validation", "This approval isn't linked to a website.");
+  const plan = parseProductionPlan(approval.plan);
+  const row = await hostingResource(actor, approval.project_id);
+  // The website must still be on the same Vercel project it was approved for.
+  if (!row || row.status !== "active" || row.external_id !== plan.vercel_project_id) {
+    throw new MagicError("validation", "The website's Vercel project changed since this was requested. Nothing was changed; ask again.");
+  }
+  const { token, teamId } = await vercelAccessToken(actor.accountId, row.connection_id);
+  const id = encodeURIComponent(plan.vercel_project_id);
+  const dep = encodeURIComponent(plan.deployment_id);
+  try {
+    if (plan.mode === "rollback") {
+      await vercelRequest(token, "POST", `/v1/projects/${id}/rollback/${dep}?description=${encodeURIComponent("Rolled back with Magic Setup")}`, { teamId });
+    } else {
+      await vercelRequest(token, "POST", `/v10/projects/${id}/promote/${dep}`, { teamId });
+    }
+  } catch (e) {
+    if (e instanceof VercelApiError && e.status === 409) throw new MagicError("validation", "Vercel is already switching the live version. Wait a minute, then ask again.");
+    if (e instanceof VercelApiError && (e.status === 402 || e.status === 403)) {
+      throw new MagicError("validation", "Vercel didn't allow this. On the free Hobby plan you can only roll back to the version immediately before the current one, and your Vercel role needs permission to change production.");
+    }
+    if (e instanceof VercelApiError && e.status === 422) throw new MagicError("validation", "Vercel says that deployment can't be made live (it must be a production deployment that still exists).");
+    toMagicError(e, "Couldn't change the live version on Vercel.");
+  }
+  // Rollback/promote run as a background job at Vercel; follow it briefly.
+  let jobStatus = "pending";
+  const deadline = Date.now() + (opts.pollMs ?? 20_000);
+  while (Date.now() < deadline) {
+    try {
+      const { data } = await vercelRequest<VProjectRollback>(token, "GET", `/v9/projects/${id}?rollbackInfo=true`, { teamId });
+      const last = data.lastAliasRequest;
+      if (last?.toDeploymentId === plan.deployment_id && last.jobStatus) jobStatus = last.jobStatus;
+      if (jobStatus === "succeeded" || jobStatus === "failed" || jobStatus === "skipped") break;
+    } catch {
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 2_000));
+  }
+  await audit({
+    accountId: actor.accountId,
+    projectId: approval.project_id,
+    actorType: actor.via,
+    actorUserId: actor.userId,
+    action: plan.mode === "rollback" ? "vercel.rollback" : "vercel.promote",
+    summary: plan.mode === "rollback" ? `Rolled the live website back to ${plan.deployment_label} (${jobStatus})` : `Put ${plan.deployment_label} back live and re-enabled automatic publishing (${jobStatus})`,
+    details: { deployment: plan.deployment_id, from: plan.from_deployment_id, job_status: jobStatus, approval_id: approval.id },
+  });
+  if (jobStatus === "failed") throw new MagicError("internal", "Vercel reported that switching the live version failed. The website still serves the previous version.");
+  return { mode: plan.mode, deploymentId: plan.deployment_id, jobStatus };
 }

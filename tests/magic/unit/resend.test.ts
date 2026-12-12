@@ -320,13 +320,14 @@ test("configure_email runs when email is required, without approval, with time f
 });
 
 test("Stage 7b: email tools live, none 'sensitive', verify is read-only", () => {
-  assert.equal(MAGIC_MCP_LIVE_STAGE, 7);
+  assert.ok(MAGIC_MCP_LIVE_STAGE >= 7);
   const live = new Map(liveTools().map((t) => [t.name, t]));
   for (const n of ["magic_configure_email", "magic_verify_email_domain", "magic_send_test_email"]) assert.ok(live.has(n), n);
   assert.equal(live.get("magic_verify_email_domain")!.readOnly, true);
   assert.equal(live.get("magic_verify_email_domain")!.scope, "magic:read");
   assert.equal(live.get("magic_configure_email")!.scope, "magic:write");
-  assert.ok(!MAGIC_TOOLS.some((t) => t.stage <= MAGIC_MCP_LIVE_STAGE && t.sensitivity === "sensitive"));
+  // From Stage 8a only the reviewed approval-gated tools are sensitive (see mcp-tools.test.ts).
+  assert.ok(!MAGIC_TOOLS.some((t) => t.stage <= 7.5 && t.sensitivity === "sensitive"));
   assert.ok(!MAGIC_TOOLS.some((t) => t.family === "Email" && t.stage !== 7));
 });
 

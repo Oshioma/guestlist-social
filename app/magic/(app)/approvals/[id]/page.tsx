@@ -50,6 +50,7 @@ export default async function ApprovalPage({ params }: { params: Promise<{ id: s
       {a.action === "supabase.create_database" && <CreateDatabase plan={plan} />}
       {a.action === "supabase.apply_migration" && <Migration plan={plan} />}
       {a.action === "vercel.buy_domain" && <BuyDomain plan={plan} />}
+      {(a.action === "vercel.set_production" || a.action === "supabase.restore_project") && <StepsAndNotes plan={plan} notesKey={a.action === "vercel.set_production" ? "warnings" : "cost_notes"} notesTitle={a.action === "vercel.set_production" ? "Before you approve" : "Cost"} />}
 
       <section className="mg-panel">
         <div className="mg-panel-pad mg-stack">
@@ -66,11 +67,17 @@ export default async function ApprovalPage({ params }: { params: Promise<{ id: s
                   approveLabel={
                     a.action === "supabase.create_database"
                       ? "Approve and create the database"
-                      : a.action === "vercel.buy_domain"
+                      : a.action === "vercel.set_production"
+                        ? plan.mode === "promote"
+                          ? "Approve and undo the rollback"
+                          : "Approve and roll back"
+                        : a.action === "supabase.restore_project"
+                          ? "Approve and wake the database"
+                          : a.action === "vercel.buy_domain"
                         ? `Approve and buy for $${Number(plan.expected_price ?? 0).toFixed(2)}`
                         : "Approve and apply the change"
                   }
-                  danger={(a.action === "supabase.apply_migration" && Boolean((plan.review as SqlReview | undefined)?.destructive)) || a.action === "vercel.buy_domain"}
+                  danger={(a.action === "supabase.apply_migration" && Boolean((plan.review as SqlReview | undefined)?.destructive)) || a.action === "vercel.buy_domain" || (a.action === "vercel.set_production" && plan.mode === "rollback")}
                 />
               </>
             ) : (
@@ -82,8 +89,8 @@ export default async function ApprovalPage({ params }: { params: Promise<{ id: s
               {a.decided_at && <span className="mg-faint">Decided {formatDate(a.decided_at)}</span>}
               {a.error && <p style={{ color: "var(--red)", margin: 0 }}>It didn&apos;t complete: {a.error}</p>}
               {project && (
-                <a href={`/magic/projects/${project.id}/${a.action === "vercel.buy_domain" ? "domains" : "database"}`} className="mg-btn mg-btn-sm" style={{ alignSelf: "flex-start" }}>
-                  {a.action === "vercel.buy_domain" ? "Go to domains" : "Go to the database"}
+                <a href={`/magic/projects/${project.id}/${GO_TO[a.action]?.path ?? "database"}`} className="mg-btn mg-btn-sm" style={{ alignSelf: "flex-start" }}>
+                  {GO_TO[a.action]?.label ?? "Go to the database"}
                 </a>
               )}
             </>
@@ -91,6 +98,43 @@ export default async function ApprovalPage({ params }: { params: Promise<{ id: s
         </div>
       </section>
     </div>
+  );
+}
+
+const GO_TO: Record<string, { path: string; label: string }> = {
+  "vercel.buy_domain": { path: "domains", label: "Go to domains" },
+  "vercel.set_production": { path: "deployments", label: "Go to deployments" },
+  "supabase.restore_project": { path: "health", label: "Go to health" },
+};
+
+function StepsAndNotes({ plan, notesKey, notesTitle }: { plan: Record<string, unknown>; notesKey: string; notesTitle: string }) {
+  const steps = Array.isArray(plan.steps) ? (plan.steps as string[]) : [];
+  const notes = Array.isArray(plan[notesKey]) ? (plan[notesKey] as string[]) : [];
+  return (
+    <>
+      <section className="mg-panel">
+        <div className="mg-panel-head">
+          <h2>What Magic will do</h2>
+        </div>
+        <ol className="mg-panel-pad" style={{ margin: 0, paddingLeft: 36 }}>
+          {steps.map((s, i) => (
+            <li key={i}>{s}</li>
+          ))}
+        </ol>
+      </section>
+      {notes.length > 0 && (
+        <section className="mg-panel">
+          <div className="mg-panel-head">
+            <h2>{notesTitle}</h2>
+          </div>
+          <ul className="mg-panel-pad" style={{ margin: 0, paddingLeft: 36 }}>
+            {notes.map((n, i) => (
+              <li key={i}>{n}</li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </>
   );
 }
 

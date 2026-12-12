@@ -13,6 +13,8 @@ import { formatDate } from "../../../_components/status";
 import { archiveWebsite } from "../../../actions";
 import { getSetupStatus } from "@/lib/magic/workflow/engine";
 import { SetupProgress } from "./SetupProgress";
+import { latestHealth } from "@/lib/magic/server/health";
+import { STATUS_WORD } from "@/lib/magic/maintenance";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Website overview" };
@@ -22,11 +24,13 @@ const ANSWER: Record<string, string> = { yes: "Yes", no: "No", unsure: "Not sure
 export default async function ProjectOverview({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const { ctx, actor, project } = await loadProjectPage(id);
-  const [context, activity, setup] = await Promise.all([
+  const [context, activity, setup, health] = await Promise.all([
     getProjectContext(actor, project.id),
     getRecentActivity(ctx, { projectId: project.id, limit: 5 }),
     getSetupStatus(actor, project.id),
+    latestHealth(actor, project.id).catch(() => null),
   ]);
+  const problems = health ? health.checks.filter((c) => c.status === "fail" || c.status === "warn") : [];
   const plan = project.setup_plan;
   const r = project.requirements;
   const claudePrompt = `Magic, load my ${project.name} project.`;
@@ -70,6 +74,33 @@ export default async function ProjectOverview({ params }: { params: Promise<{ id
                   ))}
               </div>
             </section>
+
+            {health && (
+              <section className="mg-panel">
+                <div className="mg-panel-head">
+                  <h2>
+                    Health <span className={`mg-badge ${health.overall === "ok" ? "ok" : health.overall === "fail" ? "bad" : health.overall === "warn" ? "warn" : ""}`}>{STATUS_WORD[health.overall]}</span>
+                  </h2>
+                  <Link href={`/magic/projects/${project.id}/health`} className="mg-faint">
+                    Details
+                  </Link>
+                </div>
+                <div className="mg-panel-pad">
+                  {problems.length ? (
+                    <ul style={{ margin: 0, paddingLeft: 20 }}>
+                      {problems.slice(0, 3).map((c) => (
+                        <li key={c.key}>
+                          <strong>{c.title}:</strong> {c.detail}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="mg-faint" style={{ margin: 0 }}>Everything Magic checked is working.</p>
+                  )}
+                  <p className="mg-faint" style={{ margin: "8px 0 0", fontSize: 13 }}>Checked {formatDate(health.checkedAt)}</p>
+                </div>
+              </section>
+            )}
 
             <SetupProgress
               projectId={project.id}

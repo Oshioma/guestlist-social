@@ -68,6 +68,10 @@ import { safeErrorMessage } from "@/lib/magic/redact";
 import type { OnboardingStepId } from "@/lib/magic/requirements";
 import { revokeGrant } from "@/lib/magic/mcp/store";
 import { originFromHeaders } from "@/lib/magic/mcp/http";
+import { executeRepairs, runHealthCheck, type RepairOutcome } from "@/lib/magic/server/health";
+import { requestProductionChange } from "@/lib/magic/server/vercel";
+import { REPAIRS, type HealthReport, type RepairKind } from "@/lib/magic/maintenance";
+import { approvalUrl } from "@/lib/magic/server/approvals";
 import {
   authorizationServerMetadataUrl,
   issuerUrl,
@@ -705,5 +709,51 @@ export async function removeEmailAction(projectId: string): Promise<Result<Email
     const view = await removeEmail(actor, projectId);
     revalidatePath(`/magic/projects/${projectId}`, "layout");
     return view;
+  });
+}
+
+// ── Stage 8a: health, repairs, rollback ─────────────────────────────────────
+
+export async function runHealthCheckAction(projectId: string): Promise<Result<HealthReport>> {
+  if (!isUuid(projectId)) return { ok: false, error: "Website not found." };
+  return withActor(async (actor, ctx) => {
+    if (!(await checkRateLimits([{ key: `magic-health:${ctx.accountId}`, limit: 20, windowSeconds: 600 }]))) {
+      throw new MagicError("limit_reached", "Checked very recently. Please wait a minute.");
+    }
+    const report = await runHealthCheck(actor, projectId);
+    revalidatePath(`/magic/projects/${projectId}`, "layout");
+    return report;
+  });
+}
+
+const repairKinds = z.array(z.enum(Object.keys(REPAIRS) as [RepairKind, ...RepairKind[]])).min(1).max(6);
+
+export async function executeRepairAction(projectId: string, kinds: RepairKind[], deploymentId?: string | null): Promise<Result<{ results: RepairOutcome[]; report: HealthReport }>> {
+  if (!isUuid(projectId)) return { ok: false, error: "Website not found." };
+  const parsed = repairKinds.safeParse(kinds);
+  if (!parsed.success) return { ok: false, error: "Choose a repair." };
+  if (deploymentId && !/^dpl_[A-Za-z0-9]+$/.test(deploymentId)) return { ok: false, error: "That deployment isn't valid." };
+  return withActor(async (actor, ctx) => {
+    if (!(await checkRateLimits([{ key: `magic-repair:${ctx.accountId}`, limit: 10, windowSeconds: 3600 }]))) {
+      throw new MagicError("limit_reached", "Too many repairs in the last hour. Please try again later.");
+    }
+    const origin = originFromHeaders(await headers());
+    const out = await executeRepairs(actor, projectId, parsed.data, { origin, deploymentId });
+    if (out.results.some((r) => r.kickSetup)) kickAfter(ctx.accountId, projectId);
+    revalidatePath(`/magic/projects/${projectId}`, "layout");
+    return out;
+  });
+}
+
+export async function requestRollbackAction(projectId: string, input: { deploymentId?: string | null; undo?: boolean }): Promise<Result<{ approvalUrl: string; summary: string }>> {
+  if (!isUuid(projectId)) return { ok: false, error: "Website not found." };
+  if (input.deploymentId && !/^dpl_[A-Za-z0-9]+$/.test(input.deploymentId)) return { ok: false, error: "That deployment isn't valid." };
+  return withActor(async (actor, ctx) => {
+    if (!(await checkRateLimits([{ key: `magic-rollback:${ctx.accountId}`, limit: 10, windowSeconds: 3600 }]))) {
+      throw new MagicError("limit_reached", "Too many rollback requests in the last hour. Please try again later.");
+    }
+    const { approval } = await requestProductionChange(actor, projectId, { mode: input.undo ? "promote" : "rollback", deploymentId: input.deploymentId ?? null });
+    const origin = originFromHeaders(await headers());
+    return { approvalUrl: approvalUrl(origin, approval.id).replace(origin, ""), summary: approval.summary };
   });
 }
