@@ -129,6 +129,28 @@ added later as new adapters. **Cloudflare is not implemented now.**
   `GET /v1/registrar/orders/{id}`; an order with no id is reconciled via `GET /v5/domains/{d}`.
 * **Setup step** `configure_domain` waits with `pace: "dns"` (1 → 5 → 15 min rechecks, 3 days max).
 
+### 5b. Email (Stage 7b)
+
+`lib/magic/server/email.ts`, provider code in `lib/magic/providers/resend/` (`config`, `oauth`, `api`, and the
+pure `email.ts`).
+
+* **Connection.** One Resend connection per workspace. Magic's client_id is, by default, the URL of its own
+  metadata document (`/api/magic/oauth/clients/resend.json`), stored on the connection so background renewals
+  use the same id. Access tokens last 15 minutes; refresh tokens rotate, so renewal is serialised behind
+  `refresh_lock_until` and the new refresh token is written first.
+* **One `magic_email_configurations` row per website** holds the Resend domain id, region, From details, the
+  exact records (Resend's, plus the DMARC recommendation), SPF/DKIM/DMARC status and per-step progress
+  (`dns`, `api_key`, `vercel_env`, `supabase_smtp`, `test_email`). A row lease stops two checks creating two keys.
+* **`configureEmail`** registers or adopts the domain, then calls **`checkEmail`**, which: reads the domain from
+  Resend → (not verified) adds missing records on Vercel DNS when the domain's nameservers are Vercel's, never
+  replacing anything → asks Resend to verify (≤ every 10 min) → (verified) creates a `sending_access` key with
+  `domain_id`, stores it encrypted (project-scoped `api_key` credential), sets `RESEND_API_KEY`/`EMAIL_FROM` on
+  Vercel unless someone else's `RESEND_API_KEY` is there, points Supabase Auth SMTP at `smtp.resend.com:465`
+  unless another SMTP host is set (`configureAuthSmtp` in `supabase.ts`), and sends one test email with the
+  website's key (idempotency key per attempt). `readOnly` refreshes statuses only.
+* **Removal** forgets Magic's row and its copy of the key; nothing at Resend or Vercel is deleted, so the
+  website keeps sending. Disconnecting Resend revokes the grant and deletes the tokens but keeps websites' keys.
+
 ## 6. Workflow engine (Stage 6)
 
 Steps are fixed in `lib/magic/workflow/definition.ts` and filtered by the plan:

@@ -70,9 +70,9 @@ export const MAGIC_TOOLS: readonly MagicToolInfo[] = [
   t("magic_plan_nameserver_migration", "Domains", 8, "read", "Snapshot existing DNS records and plan an optional move to Vercel nameservers."),
   t("magic_configure_redirects", "Domains", 8, "sensitive", "Set www ↔ apex and other redirects."),
   // Email — "Magic Email"
-  t("magic_configure_email", "Email", 7.5, "sensitive", "Register the sending domain with Resend and add its DNS records."),
-  t("magic_verify_email_domain", "Email", 7.5, "read", "Check SPF, DKIM and DMARC."),
-  t("magic_send_test_email", "Email", 7.5, "write", "Send a test email to the account owner."),
+  t("magic_configure_email", "Email", 7, "write", "Register the sending domain with Resend, add its DNS records on Vercel DNS, and finish email setup once verified."),
+  t("magic_verify_email_domain", "Email", 7, "read", "Check SPF, DKIM and DMARC and show any records still missing."),
+  t("magic_send_test_email", "Email", 7, "write", "Send a test email to the account owner."),
   // Maintenance — "Magic Check/Fix/Backup/Restore/Secure/Costs/Explain"
   t("magic_health_check", "Maintenance", 8, "read", "Run a health check across every connected service."),
   t("magic_diagnose", "Maintenance", 8, "read", "Diagnose a reported problem."),

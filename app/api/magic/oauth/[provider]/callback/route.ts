@@ -2,7 +2,8 @@
 // user authorises Magic's app, or after installing it / changing which
 // repositories it can use. Vercel returns here after the Integration is
 // installed on a personal account or team. Supabase returns here after the
-// user approves Magic's OAuth app for one organization.
+// user approves Magic's OAuth app for one organization. Resend returns here
+// after the user approves Magic for their Resend team.
 //
 // Security rules (both providers):
 //   * Vercel: the install code is exchanged only with a valid state this user
@@ -28,6 +29,9 @@ import { saveVercelInstallation } from "@/lib/magic/server/vercel";
 import { supabaseOAuthConfig } from "@/lib/magic/providers/supabase/config";
 import { exchangeSupabaseCode } from "@/lib/magic/providers/supabase/oauth";
 import { saveSupabaseAuthorisation } from "@/lib/magic/server/supabase";
+import { resendOAuthConfig } from "@/lib/magic/providers/resend/config";
+import { exchangeResendCode } from "@/lib/magic/providers/resend/oauth";
+import { saveResendAuthorisation } from "@/lib/magic/server/email";
 import { MagicError } from "@/lib/magic/server/projects";
 import type { MagicContext } from "@/lib/magic/server/context";
 import { audit } from "@/lib/magic/server/audit";
@@ -56,7 +60,7 @@ function back(origin: string, returnTo: string, flag: string, provider = "github
 
 export async function GET(req: Request, { params }: { params: Promise<{ provider: string }> }) {
   const { provider } = await params;
-  if (provider !== "github" && provider !== "vercel" && provider !== "supabase") return new NextResponse("Not found", { status: 404 });
+  if (provider !== "github" && provider !== "vercel" && provider !== "supabase" && provider !== "resend") return new NextResponse("Not found", { status: 404 });
   const origin = requestOrigin(req);
   const q = new URL(req.url).searchParams;
   const fallback = "/magic/connect";
@@ -67,6 +71,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ provider
   }
   if (provider === "vercel") return vercelCallback(ctx, origin, q);
   if (provider === "supabase") return supabaseCallback(ctx, origin, q);
+  if (provider === "resend") return resendCallback(ctx, origin, q);
   const cfg = githubConfig();
   if (!cfg) return back(origin, fallback, "unavailable");
 
@@ -198,5 +203,37 @@ async function supabaseCallback(ctx: MagicContext, origin: string, q: URLSearchP
       details: { reason: safeErrorMessage(e) },
     });
     return back(origin, returnTo, "error", "supabase");
+  }
+}
+
+async function resendCallback(ctx: MagicContext, origin: string, q: URLSearchParams) {
+  const fallback = "/magic/connect";
+  const cfg = resendOAuthConfig(origin);
+  if (!cfg) return back(origin, fallback, "unavailable", "resend");
+  const state = q.get("state");
+  const consumed = state ? await consumeOAuthState({ state, accountId: ctx.accountId, userId: ctx.user.id, provider: "resend" }) : null;
+  const returnTo = consumed?.returnTo ?? fallback;
+  if (q.get("error")) return back(origin, returnTo, q.get("error") === "access_denied" ? "denied" : "error", "resend");
+  // A code is only exchanged with a valid state this user created, and its PKCE verifier.
+  if (!consumed || consumed.mode !== "authorize" || !consumed.verifier) return back(origin, fallback, "expired", "resend");
+  const code = q.get("code");
+  if (!code || code.length > 500) return back(origin, returnTo, "error", "resend");
+  try {
+    const tokens = await exchangeResendCode(cfg, { code, redirectUri: `${origin}/api/magic/oauth/resend/callback`, codeVerifier: consumed.verifier });
+    await saveResendAuthorisation({ accountId: ctx.accountId, userId: ctx.user.id, tokens, client: cfg });
+    nudge(ctx.accountId);
+    return back(origin, returnTo, "connected", "resend");
+  } catch (e) {
+    console.error("magic resend callback failed:", safeErrorMessage(e));
+    await audit({
+      accountId: ctx.accountId,
+      actorType: "user",
+      actorUserId: ctx.user.id,
+      action: "resend.connect_failed",
+      outcome: "failure",
+      summary: "Connecting Resend failed",
+      details: { reason: safeErrorMessage(e) },
+    });
+    return back(origin, returnTo, e instanceof MagicError && /full access/.test(e.message) ? "scope" : "error", "resend");
   }
 }

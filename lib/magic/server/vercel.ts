@@ -853,3 +853,29 @@ export async function anyVercelToken(accountId: string): Promise<{ token: string
 }
 
 export { toMagicError as vercelToMagicError };
+
+/**
+ * Whether the website's Vercel project already has a setting with this name
+ * that Magic didn't put there for `source`. Names only: values are never read.
+ * Returns null when Vercel can't be asked (treated by callers as "don't touch").
+ */
+export async function envSetByOthers(actor: Actor, projectId: string, key: string, source: string): Promise<boolean | null> {
+  const row = await hostingResource(actor, projectId);
+  if (!row || row.status !== "active") return null;
+  try {
+    const { token, teamId } = await vercelAccessToken(actor.accountId, row.connection_id);
+    const { data } = await vercelRequest<{ envs?: { key?: string }[] }>(token, "GET", `/v10/projects/${encodeURIComponent(row.external_id)}/env`, { teamId });
+    if (!(data.envs ?? []).some((e) => e.key === key)) return false;
+  } catch {
+    return null;
+  }
+  const { data: ours } = await createAdminClient()
+    .from("magic_environment_variables")
+    .select("id")
+    .eq("account_id", actor.accountId)
+    .eq("project_id", projectId)
+    .eq("name", key)
+    .eq("source_provider", source)
+    .limit(1);
+  return !(ours ?? []).length;
+}
