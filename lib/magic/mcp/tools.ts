@@ -38,6 +38,17 @@ import {
 } from "../server/projects";
 import { createProjectRepository, getProjectRepository, githubStatus } from "../server/github";
 import { createHostingProject, deployLatest, getBuildLogs, getProjectHosting, vercelStatus, type DeploymentInfo } from "../server/vercel";
+import {
+  advanceDatabase,
+  checkDatabaseSecurity,
+  getDatabaseSchema,
+  getProjectDatabase,
+  requestDatabase,
+  requestMigration,
+  supabaseStatus,
+  type DatabaseInfo,
+} from "../server/supabase";
+import { approvalUrl, getApproval, isExpired } from "../server/approvals";
 import { MAGIC_MCP_LIVE_STAGE, MAGIC_TOOLS } from "./catalog";
 import { ToolError, type ToolDef, type ToolOutput } from "./jsonrpc";
 
@@ -417,7 +428,7 @@ const planSetup: Tool = {
       ...plan.summary.map((s) => `• ${s}`),
       ...(plan.costNotes.length ? ["Costs:", ...plan.costNotes.map((c) => `• ${c}`)] : []),
       "Available now: once GitHub is connected (magic_check_connections), magic_create_repository creates the private code repository with the starter website; " +
-        "once Vercel is connected, magic_create_hosting puts it online. Database and email setup arrive in later stages of Magic Setup. The user can review the plan at " +
+        "once Vercel is connected, magic_create_hosting puts it online; once Supabase is connected, magic_create_database prepares the database for the user to approve. Email setup arrives in a later stage of Magic Setup. The user can review the plan at " +
         `${ctx.origin}/magic/projects/${p.id}.`,
     ].join("\n");
     return { text, data: { ready: true, project: projectSummary(p, ctx.origin), plan, liveStage: MAGIC_MCP_LIVE_STAGE } };
@@ -451,7 +462,7 @@ const checkConnections: Tool = {
   name: "magic_check_connections",
   title: "Check connected accounts",
   description:
-    "Check which platform accounts are connected to Magic Setup and whether they still work (currently GitHub; Vercel, Supabase and Resend follow). Read-only.",
+    "Check which platform accounts are connected to Magic Setup and whether they still work (GitHub, Vercel and Supabase; Resend follows). Read-only.",
   input: z.object({}),
   scope: "magic:read",
   readOnly: true,
@@ -475,10 +486,16 @@ const checkConnections: Tool = {
     else
       for (const c of vc.connections)
         lines.push(`• Vercel (${c.name ?? "account"}${c.kind === "team" ? ", team" : ""}): ${c.status === "connected" ? "connected" : `needs attention: ${c.problem ?? c.status}. Fix it at ${connectUrl}`}`);
-    for (const p of ["supabase", "resend"] as const) {
+    const sb = await supabaseStatus(ctx.actor.accountId);
+    if (!sb.available) lines.push("• Supabase: not switched on in Magic Setup yet.");
+    else if (!sb.connections.length) lines.push(`• Supabase: not connected. Connect at ${connectUrl}`);
+    else
+      for (const c of sb.connections)
+        lines.push(`• Supabase (${c.name ?? "organization"}): ${c.status === "connected" ? "connected" : `needs attention: ${c.problem ?? c.status}. Fix it at ${connectUrl}`}`);
+    for (const p of ["resend"] as const) {
       lines.push(`• ${getProviderInfo(p)?.name ?? p}: ${providerActivation(p).status === "available" ? "available to connect" : "connecting opens in a later stage"}.`);
     }
-    return { text: lines.join("\n"), data: { github: gh, vercel: vc, connectUrl } };
+    return { text: lines.join("\n"), data: { github: gh, vercel: vc, supabase: sb, connectUrl } };
   },
 };
 
@@ -551,16 +568,17 @@ function deploymentLine(d: DeploymentInfo) {
 const getInfrastructureTool: Tool = {
   name: "magic_get_infrastructure",
   title: "Website infrastructure",
-  description: "List the website's repository (GitHub), hosting (Vercel), live address and latest deployment. Read-only.",
+  description: "List the website's repository (GitHub), hosting (Vercel), live address, latest deployment and database (Supabase). Read-only.",
   input: z.object({ projectId }),
   scope: "magic:read",
   readOnly: true,
   openWorld: true,
   timeoutMs: 25_000,
   handler: async (args: { projectId: string }, ctx) => {
-    const [repo, hosting] = await Promise.all([
+    const [repo, hosting, db] = await Promise.all([
       getProjectRepository(ctx.actor, args.projectId).catch(() => null),
       getProjectHosting(ctx.actor, args.projectId, { live: true }).catch(() => null),
+      getProjectDatabase(ctx.actor, args.projectId).catch(() => null),
     ]);
     const latest = hosting?.deployments?.[0];
     const text = [
@@ -569,11 +587,12 @@ const getInfrastructureTool: Tool = {
       hosting?.liveUrl ? `• Live at ${hosting.liveUrl}` : null,
       latest ? `• ${deploymentLine(latest)}` : null,
       hosting?.problem ? `• Problem: ${hosting.problem}` : null,
-      "• Database (Supabase) and email (Resend): later stages of Magic Setup.",
+      db ? `• ${databaseLine(db)}` : "• Database: none yet (magic_create_database, if the website needs one).",
+      "• Email (Resend): a later stage of Magic Setup.",
     ]
       .filter(Boolean)
       .join("\n");
-    return { text, data: { repository: repo, hosting } };
+    return { text, data: { repository: repo, hosting, database: db } };
   },
 };
 
@@ -662,6 +681,185 @@ const getBuildLogsTool: Tool = {
   },
 };
 
+// ── Stage 5: Supabase + approvals ───────────────────────────────────────────
+
+const DB_WORDS: Record<DatabaseInfo["status"], string> = {
+  creating: "being created",
+  provisioning: "being set up by Supabase (usually a couple of minutes)",
+  finishing: "finishing setup",
+  ready: "ready",
+  error: "needs attention",
+};
+
+function databaseLine(db: DatabaseInfo) {
+  return `Database: Supabase project ${db.name}${db.organization ? ` (${db.organization})` : ""}, ${DB_WORDS[db.status]}${db.problem ? `. Problem: ${db.problem}` : ""}`;
+}
+
+function databaseText(db: DatabaseInfo) {
+  const steps = Object.entries(db.steps).map(([k, v]) => `  ${v?.status === "done" ? "✓" : v?.status === "skipped" ? "–" : "!"} ${k}${v?.message && v.status !== "done" ? `: ${v.message}` : ""}`);
+  return [databaseLine(db), db.apiUrl ? `Address: ${db.apiUrl}` : null, db.dashboardUrl ? `Supabase dashboard: ${db.dashboardUrl}` : null, steps.length ? "Setup steps:\n" + steps.join("\n") : null]
+    .filter(Boolean)
+    .join("\n");
+}
+
+const getDatabaseTool: Tool = {
+  name: "magic_get_database",
+  title: "Website's database",
+  description: "The website's Supabase database: whether it exists, how far its setup has got, its address and dashboard link. Read-only (shows the last known state; magic_create_database moves an approved setup forward).",
+  input: z.object({ projectId }),
+  scope: "magic:read",
+  readOnly: true,
+  openWorld: false,
+  timeoutMs: 15_000,
+  handler: async (args: { projectId: string }, ctx) => {
+    const db = await getProjectDatabase(ctx.actor, args.projectId);
+    if (!db) return { text: "This website has no database yet. If it needs one (sign-ups, bookings, orders), use magic_create_database.", data: { database: null } };
+    return { text: databaseText(db), data: { database: db } };
+  },
+};
+
+const createDatabaseTool: Tool = {
+  name: "magic_create_database",
+  title: "Set up the website's database",
+  description:
+    "Ask the user to approve creating the website's database in their own Supabase organization. This creates NOTHING by itself: Magic checks their Supabase plan, then returns a link where the user sees exactly what will be created and what it costs, and approves or rejects it. Share the link and wait. If the database already exists or was approved, calling this again continues its setup (Vercel settings, sign-in links, starter tables with row-level security) and reports progress.",
+  input: z.object({
+    projectId,
+    organization: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional().describe("Supabase organization slug, only if the user connected more than one."),
+  }),
+  scope: "magic:write",
+  readOnly: false,
+  openWorld: true,
+  timeoutMs: 55_000,
+  handler: async (args: { projectId: string; organization?: string }, ctx) => {
+    const existing = await getProjectDatabase(ctx.actor, args.projectId);
+    if (existing) {
+      if (!(await checkRateLimit(`magic-db-advance:${ctx.actor.accountId}`, 30, 600))) throw new ToolError("Checked very recently. Wait a minute and try again.");
+      const db = (await advanceDatabase(ctx.actor, args.projectId)) ?? existing;
+      return { text: databaseText(db) + (db.status === "ready" ? "" : "\nCheck again in a minute or two."), data: { database: db } };
+    }
+    if (!(await checkRateLimit(`magic-db-request:${ctx.actor.accountId}`, 10, 3600))) throw new ToolError("Too many database requests in the last hour. Try again later.");
+    const { approval, plan, reused } = await requestDatabase(ctx.actor, args.projectId, { organizationSlug: args.organization });
+    const url = approvalUrl(ctx.origin, approval.id);
+    const text = [
+      `Nothing has been created yet. ${reused ? "This request was already waiting for the user." : "Magic has prepared the request."}`,
+      `Ask the user to review and approve it here: ${url}`,
+      "What it will do:",
+      ...plan.steps.map((s) => `• ${s}`),
+      "Cost:",
+      ...plan.costNotes.map((c) => `• ${c}`),
+      "After they approve, call magic_get_approval (or magic_create_database again) to follow progress.",
+    ].join("\n");
+    return { text, data: { approvalId: approval.id, approvalUrl: url, plan: { ...plan, baseline: plan.baseline.map((b) => b.name) } } };
+  },
+};
+
+const getSchemaTool: Tool = {
+  name: "magic_get_database_schema",
+  title: "Database tables",
+  description: "The database's tables in the public schema, with their columns, whether row-level security is on, and their policies. Read-only (runs as Supabase's read-only user).",
+  input: z.object({ projectId }),
+  scope: "magic:read",
+  readOnly: true,
+  openWorld: true,
+  timeoutMs: 25_000,
+  handler: async (args: { projectId: string }, ctx) => {
+    if (!(await checkRateLimit(`magic-db-read:${ctx.actor.accountId}`, 40, 600))) throw new ToolError("Too many database reads in the last few minutes. Try again shortly.");
+    const { tables } = await getDatabaseSchema(ctx.actor, args.projectId);
+    const text = tables.length
+      ? tables
+          .map(
+            (t) =>
+              `${t.name} (${t.rlsEnabled ? "row-level security on" : "ROW-LEVEL SECURITY OFF"}; ${t.policies.length} policies)\n` +
+              t.columns.map((c) => `  ${c.name} ${c.type}${c.nullable ? "" : " not null"}`).join("\n") +
+              (t.policies.length ? "\n" + t.policies.map((p) => `  policy “${p.name}” ${p.command} to ${p.roles.join(",")}${p.using ? ` using (${p.using})` : ""}${p.check ? ` check (${p.check})` : ""}`).join("\n") : "")
+          )
+          .join("\n\n")
+      : "No tables in the public schema yet.";
+    return { text, data: { tables } };
+  },
+};
+
+const checkDbSecurityTool: Tool = {
+  name: "magic_check_database_security",
+  title: "Check database security",
+  description: "Check row-level security on every table: tables anyone could read or change, locked tables, and rules that let signed-out visitors write. Records findings on the website's Security page. Changes nothing in the database.",
+  input: z.object({ projectId }),
+  scope: "magic:read",
+  readOnly: true,
+  openWorld: true,
+  timeoutMs: 25_000,
+  handler: async (args: { projectId: string }, ctx) => {
+    if (!(await checkRateLimit(`magic-db-read:${ctx.actor.accountId}`, 40, 600))) throw new ToolError("Too many database reads in the last few minutes. Try again shortly.");
+    const r = await checkDatabaseSecurity(ctx.actor, args.projectId);
+    const serious = r.findings.filter((f) => f.severity !== "info");
+    const text = [
+      `Checked ${r.tables} table${r.tables === 1 ? "" : "s"}.`,
+      serious.length ? `${serious.length} problem${serious.length === 1 ? "" : "s"} to fix:` : "No problems: every table has row-level security and no rule lets signed-out visitors change data.",
+      ...r.findings.map((f) => `• [${f.severity}] ${f.title}. ${f.description}`),
+      serious.length ? "To fix, write the SQL and propose it with magic_plan_migration." : null,
+    ]
+      .filter(Boolean)
+      .join("\n");
+    return { text, data: r as unknown as Record<string, unknown> };
+  },
+};
+
+const planMigrationTool: Tool = {
+  name: "magic_plan_migration",
+  title: "Propose a database change",
+  description:
+    "Propose a change to the website's database (SQL). Magic reviews it in plain English (deleted data, tables without row-level security, weakened rules) and creates a request the user must approve on a link before anything runs. Nothing is applied by this tool. Every new table must enable row-level security and add policies. Keep changes small and idempotent where possible (if not exists).",
+  input: z.object({
+    projectId,
+    name: z.string().trim().min(1).max(60).describe("Short snake_case name, e.g. add_bookings_table."),
+    sql: z.string().min(1).max(50_000).describe("The exact SQL to run."),
+    explanation: z.string().max(2000).optional().describe("One or two plain-English sentences on what it's for, shown to the user."),
+  }),
+  scope: "magic:write",
+  readOnly: false,
+  openWorld: false,
+  timeoutMs: 25_000,
+  handler: async (args: { projectId: string; name: string; sql: string; explanation?: string }, ctx) => {
+    if (!(await checkRateLimit(`magic-migration-request:${ctx.actor.accountId}`, 20, 3600))) throw new ToolError("Too many database change requests in the last hour. Try again later.");
+    const { approval, review, reused } = await requestMigration(ctx.actor, args.projectId, args);
+    const url = approvalUrl(ctx.origin, approval.id);
+    const text = [
+      `Nothing has been applied. ${reused ? "This exact change was already waiting for approval." : "Magic reviewed the change:"}`,
+      ...review.findings.map((f) => `• [${f.level}] ${f.message}`),
+      review.createsTablesWithoutRls.length ? "Consider fixing the row-level security problems and proposing again before asking the user to approve." : null,
+      `Ask the user to review and approve it here: ${url}`,
+      "Then check the outcome with magic_get_approval.",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    return { text, data: { approvalId: approval.id, approvalUrl: url, review } };
+  },
+};
+
+const getApprovalTool: Tool = {
+  name: "magic_get_approval",
+  title: "Approval status",
+  description: "Whether the user has approved, rejected or not yet decided a request (from magic_create_database or magic_plan_migration), and what happened when it ran. Read-only.",
+  input: z.object({ approvalId: z.uuid().describe("From magic_create_database or magic_plan_migration.") }),
+  scope: "magic:read",
+  readOnly: true,
+  openWorld: false,
+  timeoutMs: 10_000,
+  handler: async (args: { approvalId: string }, ctx) => {
+    const a = await getApproval(ctx.actor, args.approvalId);
+    const status = a.status === "pending" && isExpired(a) ? "expired" : a.status;
+    const words: Record<string, string> = {
+      pending: `Waiting for the user to decide at ${approvalUrl(ctx.origin, a.id)}.`,
+      consumed: a.error ? `Approved, but it didn't complete: ${a.error}` : "Approved and carried out.",
+      approved: "Approved.",
+      rejected: "The user rejected this request. Don't ask again unless they want to.",
+      expired: "This request expired before it was approved. Ask again only if the user still wants it.",
+    };
+    return { text: `${a.summary}\n${words[status] ?? status}`, data: { status, action: a.action, result: a.result, error: a.error, decidedAt: a.decided_at } };
+  },
+};
+
 const IMPLEMENTED: Tool[] = [
   magicStart,
   getOnboardingStatus,
@@ -683,6 +881,12 @@ const IMPLEMENTED: Tool[] = [
   getDeploymentStatusTool,
   deployTool,
   getBuildLogsTool,
+  getDatabaseTool,
+  createDatabaseTool,
+  getSchemaTool,
+  checkDbSecurityTool,
+  planMigrationTool,
+  getApprovalTool,
 ];
 
 /** Tools Claude sees: implemented AND live at the current stage per the catalogue. */

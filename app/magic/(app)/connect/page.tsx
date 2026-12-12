@@ -5,7 +5,7 @@ import { allProviderActivations } from "@/lib/magic/providers/registry";
 import { MAGIC_PROVIDERS } from "@/lib/magic/config/providers";
 import { ProviderGlyph } from "../../_components/Brand";
 import { formatDate } from "../../_components/status";
-import { disconnectGithubAction, disconnectVercelAction } from "../../actions";
+import { disconnectGithubAction, disconnectSupabaseAction, disconnectVercelAction } from "../../actions";
 
 const GITHUB_MESSAGES: Record<string, { tone: "ok" | "warn" | "bad"; text: string }> = {
   connected: { tone: "ok", text: "GitHub is connected." },
@@ -32,12 +32,23 @@ const VERCEL_MESSAGES: Record<string, { tone: "ok" | "warn" | "bad"; text: strin
   error: { tone: "bad", text: "Something went wrong connecting Vercel. Please try again." },
 };
 
+const SUPABASE_MESSAGES: Record<string, { tone: "ok" | "warn" | "bad"; text: string }> = {
+  connected: { tone: "ok", text: "Supabase is connected. Magic can now set up databases in that organization, always with your approval first." },
+  disconnected: { tone: "ok", text: "Supabase is disconnected from Magic. Your databases keep running." },
+  denied: { tone: "warn", text: "You cancelled on Supabase, so nothing was connected." },
+  expired: { tone: "warn", text: "That Supabase link had expired. Please press Connect again." },
+  forbidden: { tone: "warn", text: "Only workspace owners and admins can connect accounts." },
+  unavailable: { tone: "warn", text: "Supabase isn't switched on in Magic Setup yet." },
+  slow_down: { tone: "warn", text: "Too many attempts. Please wait a few minutes." },
+  error: { tone: "bad", text: "Something went wrong connecting Supabase. Please try again." },
+};
+
 type Installation = { external_id: string; target_type: string | null; target_login: string | null; repository_selection: string | null; status: string };
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Connections" };
 
-export default async function ConnectPage({ searchParams }: { searchParams: Promise<{ github?: string; vercel?: string }> }) {
+export default async function ConnectPage({ searchParams }: { searchParams: Promise<{ github?: string; vercel?: string; supabase?: string }> }) {
   const ctx = await requireMagicContext("/magic/connect");
   const sp = await searchParams;
   const connections = await getConnections(ctx);
@@ -53,8 +64,10 @@ export default async function ConnectPage({ searchParams }: { searchParams: Prom
   const flashes = [
     sp.github && GITHUB_MESSAGES[sp.github] ? { label: "GitHub", ...GITHUB_MESSAGES[sp.github] } : null,
     sp.vercel && VERCEL_MESSAGES[sp.vercel] ? { label: "Vercel", ...VERCEL_MESSAGES[sp.vercel] } : null,
+    sp.supabase && SUPABASE_MESSAGES[sp.supabase] ? { label: "Supabase", ...SUPABASE_MESSAGES[sp.supabase] } : null,
   ].filter((f): f is { label: string; tone: "ok" | "warn" | "bad"; text: string } => f !== null);
   const vercelConns = connections.filter((c) => c.provider === "vercel" && c.status !== "revoked");
+  const supabaseConns = connections.filter((c) => c.provider === "supabase" && c.status !== "revoked");
 
   return (
     <>
@@ -109,6 +122,7 @@ export default async function ConnectPage({ searchParams }: { searchParams: Prom
                     <GithubDetails status={conn.status} installations={installations} canWrite={ctx.canWrite} />
                   )}
                   {p.id === "vercel" && vercelConns.length > 0 && <VercelDetails connections={vercelConns} canWrite={ctx.canWrite} />}
+                  {p.id === "supabase" && supabaseConns.length > 0 && <SupabaseDetails connections={supabaseConns} canWrite={ctx.canWrite} />}
                   {conn && ctx.mode === "advanced" && (
                     <p className="mg-faint" style={{ marginTop: 6 }}>
                       Scopes: <code>{conn.scopes.join(", ") || "—"}</code> · verified {formatDate(conn.last_verified_at)}
@@ -241,6 +255,41 @@ function VercelDetails({ connections, canWrite }: { connections: { id: string; s
         <p className="mg-faint" style={{ marginTop: 8 }}>
           <a href="/api/magic/oauth/vercel/start">Add another Vercel account or team</a>. Disconnecting stops Magic using it;
           your websites keep running. To remove Magic completely, also remove it in Vercel → Settings → Integrations.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function SupabaseDetails({ connections, canWrite }: { connections: { id: string; status: string; external_account_name: string | null; last_error: string | null }[]; canWrite: boolean }) {
+  return (
+    <div style={{ marginTop: 10 }}>
+      <ul className="mg-list" style={{ margin: 0 }}>
+        {connections.map((c) => (
+          <li key={c.id} className="mg-spread" style={{ gap: 12 }}>
+            <span>
+              <strong style={{ fontSize: 13 }}>{c.external_account_name ?? "Supabase"}</strong>
+              {c.status !== "connected" && (
+                <span className="mg-faint" style={{ display: "block", color: "var(--red)" }}>
+                  {c.last_error ?? "This connection needs attention. Press Connect to fix it."}
+                </span>
+              )}
+            </span>
+            {canWrite && (
+              <form action={disconnectSupabaseAction}>
+                <input type="hidden" name="connectionId" value={c.id} />
+                <button type="submit" className="mg-btn mg-btn-sm">
+                  Disconnect
+                </button>
+              </form>
+            )}
+          </li>
+        ))}
+      </ul>
+      {canWrite && (
+        <p className="mg-faint" style={{ marginTop: 8 }}>
+          <a href="/api/magic/oauth/supabase/start">Connect another Supabase organization</a>. Each connection covers one organization.
+          Disconnecting stops Magic using it; your databases keep running.
         </p>
       )}
     </div>

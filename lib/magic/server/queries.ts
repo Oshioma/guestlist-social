@@ -64,6 +64,7 @@ export async function getPendingApprovals(ctx: MagicContext) {
     .select("id, project_id, action, risk, summary, expires_at")
     .eq("account_id", ctx.accountId)
     .eq("status", "pending")
+    .gt("expires_at", new Date().toISOString())
     .order("created_at", { ascending: false });
   return data ?? [];
 }

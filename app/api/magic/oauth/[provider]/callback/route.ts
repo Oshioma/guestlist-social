@@ -1,7 +1,8 @@
 // GET /api/magic/oauth/:provider/callback: GitHub returns here after the
 // user authorises Magic's app, or after installing it / changing which
 // repositories it can use. Vercel returns here after the Integration is
-// installed on a personal account or team.
+// installed on a personal account or team. Supabase returns here after the
+// user approves Magic's OAuth app for one organization.
 //
 // Security rules (both providers):
 //   * Vercel: the install code is exchanged only with a valid state this user
@@ -23,6 +24,9 @@ import { getGithubConnection, saveGithubAuthorisation, syncInstallations } from 
 import { vercelConfig } from "@/lib/magic/providers/vercel/config";
 import { exchangeInstallCode } from "@/lib/magic/providers/vercel/oauth";
 import { saveVercelInstallation } from "@/lib/magic/server/vercel";
+import { supabaseOAuthConfig } from "@/lib/magic/providers/supabase/config";
+import { exchangeSupabaseCode } from "@/lib/magic/providers/supabase/oauth";
+import { saveSupabaseAuthorisation } from "@/lib/magic/server/supabase";
 import { MagicError } from "@/lib/magic/server/projects";
 import type { MagicContext } from "@/lib/magic/server/context";
 import { audit } from "@/lib/magic/server/audit";
@@ -39,7 +43,7 @@ function back(origin: string, returnTo: string, flag: string, provider = "github
 
 export async function GET(req: Request, { params }: { params: Promise<{ provider: string }> }) {
   const { provider } = await params;
-  if (provider !== "github" && provider !== "vercel") return new NextResponse("Not found", { status: 404 });
+  if (provider !== "github" && provider !== "vercel" && provider !== "supabase") return new NextResponse("Not found", { status: 404 });
   const origin = requestOrigin(req);
   const q = new URL(req.url).searchParams;
   const fallback = "/magic/connect";
@@ -49,6 +53,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ provider
     return NextResponse.redirect(new URL(`/magic/sign-in?next=${encodeURIComponent("/magic/connect")}`, origin), { status: 303 });
   }
   if (provider === "vercel") return vercelCallback(ctx, origin, q);
+  if (provider === "supabase") return supabaseCallback(ctx, origin, q);
   const cfg = githubConfig();
   if (!cfg) return back(origin, fallback, "unavailable");
 
@@ -145,5 +150,36 @@ async function vercelCallback(ctx: MagicContext, origin: string, q: URLSearchPar
       details: { reason: safeErrorMessage(e) },
     });
     return back(origin, returnTo, e instanceof MagicError && /another Magic workspace/.test(e.message) ? "taken" : "error", "vercel");
+  }
+}
+
+async function supabaseCallback(ctx: MagicContext, origin: string, q: URLSearchParams) {
+  const fallback = "/magic/connect";
+  const cfg = supabaseOAuthConfig();
+  if (!cfg) return back(origin, fallback, "unavailable", "supabase");
+  const state = q.get("state");
+  const consumed = state ? await consumeOAuthState({ state, accountId: ctx.accountId, userId: ctx.user.id, provider: "supabase" }) : null;
+  const returnTo = consumed?.returnTo ?? fallback;
+  if (q.get("error")) return back(origin, returnTo, q.get("error") === "access_denied" ? "denied" : "error", "supabase");
+  // A code is only exchanged with a valid state this user created, and its PKCE verifier.
+  if (!consumed || consumed.mode !== "authorize" || !consumed.verifier) return back(origin, fallback, "expired", "supabase");
+  const code = q.get("code");
+  if (!code || code.length > 500) return back(origin, returnTo, "error", "supabase");
+  try {
+    const tokens = await exchangeSupabaseCode(cfg, { code, redirectUri: `${origin}/api/magic/oauth/supabase/callback`, codeVerifier: consumed.verifier });
+    await saveSupabaseAuthorisation({ accountId: ctx.accountId, userId: ctx.user.id, tokens });
+    return back(origin, returnTo, "connected", "supabase");
+  } catch (e) {
+    console.error("magic supabase callback failed:", safeErrorMessage(e));
+    await audit({
+      accountId: ctx.accountId,
+      actorType: "user",
+      actorUserId: ctx.user.id,
+      action: "supabase.connect_failed",
+      outcome: "failure",
+      summary: "Connecting Supabase failed",
+      details: { reason: safeErrorMessage(e) },
+    });
+    return back(origin, returnTo, "error", "supabase");
   }
 }
