@@ -73,3 +73,31 @@ def test_clip_recheck():
     assert d.id == "s9" and d.confidence == 0.95
     parts = sess.calls[0]["json"]["contents"][0]["parts"]
     assert parts[1]["inline_data"]["mime_type"] == "video/mp4"
+
+
+def test_retired_model_falls_back_to_the_next(monkeypatch):
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    gone = Resp(404, {"error": {"code": 404, "message": "This model models/x is no longer available to new users.",
+                                "status": "NOT_FOUND"}})
+    sess = FakeSession([gone, ok([item("s1")]), ok([item("s2")])])
+    v = GeminiVision(api_key="k", session=sess)
+    assert v.models[0] == "gemini-3.5-flash"
+    assert [d.id for d in v.describe([frames("s1")], {})] == ["s1"]
+    assert "gemini-3.5-flash:" in sess.calls[0]["url"] and "gemini-3.5-flash-lite:" in sess.calls[1]["url"]
+    assert "temperature" not in sess.calls[1]["json"]["generationConfig"]
+    v.describe([frames("s2")], {})
+    assert "gemini-3.5-flash-lite:" in sess.calls[2]["url"]          # remembers the one that worked
+
+
+def test_configured_model_first_and_clear_error_when_none_left(monkeypatch):
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-9-pro")
+    gone = Resp(404, {"error": {"code": 404, "message": "not found", "status": "NOT_FOUND"}})
+    sess = FakeSession([gone, gone, gone])
+    v = GeminiVision(api_key="k", session=sess)
+    assert v.models == ["gemini-9-pro", "gemini-3.5-flash", "gemini-3.5-flash-lite"]
+    try:
+        v.describe([frames("s1")], {})
+        raise AssertionError("should have failed")
+    except RuntimeError as err:
+        assert "GEMINI_MODEL" in str(err) and "not found" in str(err)
+    assert len(sess.calls) == 3
