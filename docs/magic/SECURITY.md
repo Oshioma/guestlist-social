@@ -28,6 +28,11 @@ Magic holds powerful infrastructure permissions, so security is a product requir
 * The env registry stores names and status only. Supabase secret/service keys go
   only to server-side Vercel env.
 * Revocation: disconnect → provider revoke (best effort) + delete ciphertext.
+* GitHub (Stage 3): credential AAD binds account + kind + connection id, so a
+  ciphertext copied to another row fails to decrypt. OAuth states are stored as
+  SHA-256 hashes; the PKCE verifier is encrypted with AAD bound to the state
+  hash. Starter repositories never contain secrets (`.env*` is git-ignored;
+  `.env.example` lists names only).
 
 ## Auth and sessions
 * Supabase Auth cookie sessions, refreshed by middleware on `/magic/*`. Sign-up
@@ -87,11 +92,23 @@ Webhooks (Stage 3+) are verified by signature and deduplicated by
 `(provider, event_id)`, and only a digest is stored. Server Actions get Next.js
 origin checks. The OAuth callbacks validate `state`.
 
+GitHub (Stage 3): `X-Hub-Signature-256` is checked with a constant-time
+compare before parsing; bodies over 5 MB are refused; each `X-GitHub-Delivery`
+is stored once with a SHA-256 of the body. Webhooks can only *downgrade* state
+(uninstalled, suspended, repository deleted, authorisation revoked) or refresh
+names. They can never create a connection or point a project at a new repo.
+The OAuth callback exchanges a `code` only together with a valid, unused state
+this signed-in user created; GitHub's install return (whose `state` passthrough
+is undocumented) only re-syncs with the token Magic already holds. Return paths
+are restricted to internal `/magic/` paths. Customer-supplied owner/repo names
+are validated and used only as path segments on the fixed `api.github.com` host
+(`redirect: "error"`).
+
 ## Rate limiting
 Postgres fixed-window limiter (`check_rate_limit`) on sign-up, sign-in and DNS
 lookups (web and MCP). Stage 2 adds: client registration 30/h per IP, token
 endpoint 120/min per IP, MCP 240 requests/min per grant, connection test 10/min
-per user. Provider calls get provider-aware backoff (Stage 3+). The limiter
+per user. Provider calls get provider-aware backoff (GitHub: GET retries with backoff, rate-limit headers → `rate_limited` with a retry time; writes are never retried blindly). Stage 3 adds: GitHub connect 20 per 10 min per user, repository creation 10/h per account (web and MCP). The limiter
 fails open by design, so the per-grant limit is a safety valve, not a quota.
 
 ## Admin access

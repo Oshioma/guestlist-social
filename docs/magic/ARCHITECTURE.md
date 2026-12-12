@@ -181,6 +181,30 @@ Decisions:
 * Results: text summary + `structuredContent`, redacted, capped at 100k chars
   (Claude's cap is 150k); per-tool timeout (30 s default; 240 s is Claude's).
 
+## 7a. GitHub (Stage 3)
+
+* **Identity:** a GitHub App acting through *user* access tokens (8 h, with a
+  single-use 6-month refresh token), so repositories are created as, and owned
+  by, the customer. Tokens: `magic_credentials` (encrypted), keyed to the
+  connection. Refresh is single-flight: `refresh_lock_until` on the connection
+  is a 30-second lease taken with a conditional update.
+* **Flows:** `/api/magic/oauth/github/start` (authorise, PKCE + state) or
+  `?mode=install` (install / change repository access) →
+  `/api/magic/oauth/github/callback`. States live in `magic_oauth_states`
+  (hash only, verifier encrypted, 10 min, single use, bound to user + account).
+* **Installations** (`magic_provider_installations`) say where Magic may create
+  repositories. Synced from `GET /user/installations` (Magic's app only) on
+  connect, on install return, and before repo creation; webhooks downgrade them.
+* **Repository creation** (`lib/magic/server/github.ts`): record `creating` →
+  `POST /user/repos` or `/orgs/{org}/repos` (private, `auto_init`) → one Git
+  Data tree + commit (trailer `Magic-Setup-Project: <id>`) → fast-forward the
+  branch → `active`. Every step is re-entrant: a retry probes the repo and the
+  head commit's trailer, so it never makes a second repo or commit. The
+  starter is rendered in code (`lib/magic/templates/starter.ts`), not copied
+  from a template repository, so it can carry the project's own docs.
+* **Detach** only changes Magic's record. **Disconnect** revokes Magic's token.
+  Neither touches the customer's repositories.
+
 ## 8. Project intelligence
 
 `magic_project_context` (summary, architecture, decisions, known issues,

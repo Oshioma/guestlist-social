@@ -14,7 +14,7 @@ account.**
 |---|---|---|---|
 | 1 | **Foundation** | Audit, architecture, schema + RLS, landing page, Magic auth, dashboard, onboarding (shared state), project pages, docs, unit + RLS tests | Apply migration; set `MAGIC_SIGNUP_ENABLED`, `MAGIC_ENCRYPTION_KEY`; add yourself to `magic_platform_admins` |
 | 2 | **MCP server** | `/api/magic/mcp` (Streamable HTTP, 2025-11-25), OAuth 2.1 AS (PKCE S256, DCR; CIMD deferred; RFC 9728/8414/8707/7009), consent screen, connected-apps revoke, token tables, onboarding/project tools, connection test on `/magic/claude` | none (Claude needs no registration) |
-| 3 | **GitHub** | GitHub App, user tokens + refresh, OAuth state/PKCE, private repo creation, starter push (single tree commit), docs files, existing repos, webhook verification | Create GitHub App (precise steps in `registry.ts` / admin page) |
+| 3 | **GitHub** | GitHub App, user tokens + refresh, OAuth state/PKCE, private repo creation, starter push (single tree commit), docs files, existing repos, webhook verification | Create GitHub App (precise steps in `registry.ts` / admin page). **Built — PR for Stage 3** |
 | 4 | **Vercel** | Integration install + 1 h token minting, project create + Git link, env vars, real deployment + polling, logs, live URL, rollback (approval), **workflow A** | Create Vercel Integration. Customer: install Vercel's GitHub App (manual, verified) |
 | 5 | **Supabase** | OAuth, org pick, region, free-project limit check + cost disclosure + approval, provisioning poll, keys → Vercel env, migrations, auth URLs, RLS, end-to-end signup/login test | Register Supabase OAuth app |
 | 6 | **Full workflow** | State machine, `magic_jobs` + pg_cron tick, idempotency/reconciliation, approvals, progress UI + `magic_get_setup_status`, resume, error recovery, end-to-end "Run Magic" | pg_cron config (`app_url`, `cron_secret`) as in existing cron migration |
@@ -29,8 +29,15 @@ Next.js + TypeScript + Tailwind + Vercel + GitHub; Supabase and Resend only when
 the plan needs them. Templates: `static-business`, `fullstack-auth`, `booking`,
 `saas`. Each has a responsive accessible layout, SEO metadata, error boundaries,
 env validation, security headers, `/api/health`, setup docs, and AI instructions
-(`CLAUDE.md`, `AGENTS.md`). Kept in a Magic-owned **template repository** that
-the customer's repo is generated from, so customer code is never hosted by Magic.
+(`CLAUDE.md`, `AGENTS.md`).
+
+**Stage 3 decision:** the starter is rendered by `lib/magic/templates/starter.ts`
+(no template repository) and pushed as one commit into the customer's own new
+repo. It carries the project's name, description and plan, `CLAUDE.md`,
+`AGENTS.md`, `docs/{ARCHITECTURE,DATABASE,DEPLOYMENT,PROJECT_CONTEXT}.md`, and
+Supabase client helpers only when the plan needs a database. Customer code is
+still never hosted by Magic. Still to add in later stages: `/api/health`,
+security headers, and booking/SaaS-specific pages.
 
 ## MVP acceptance (end of Stage 6 + 7)
 
