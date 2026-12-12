@@ -265,7 +265,7 @@ Note (not changed here): the older, non-Magic cron routes still accept a spoofab
    without that scope must accept the updated permissions in Vercel.
 3. Website → Domains → Connect a domain you own, or Buy a new domain.
 
-## Stage 7b: Email with Resend (this PR)
+## Stage 7b: Email with Resend (PR #452, merged)
 
 | Item | Status | Notes |
 |---|---|---|
@@ -296,4 +296,32 @@ Note (not changed here): the older, non-Magic cron routes still accept a spoofab
    `MAGIC_RESEND_OAUTH_CLIENT_SECRET`. `MAGIC_RESEND_DISABLED=1` switches Resend off.
 3. Connections → Resend → Connect, then Website → Email → Set up email.
 
-## Next: Stage 8 (Maintenance, nameserver migration, redirects)
+## Stage 8a: Maintenance — health, diagnose, repair, rollback (this PR)
+
+| Item | Status | Notes |
+|---|---|---|
+| Health check across every service (accounts, setup, GitHub repo, Vercel deployments + rollback state, live address, each domain + HTTPS, Supabase status/services/size, email). **Reads only** from the platforms; each run recorded in `magic_health_checks` (grouped by `run_id`), summary on the project | 🧪 | e2e asserts no provider write during a check |
+| Scheduled checks: pg_cron `magic-health-hourly` → `/api/magic/cron/health` (CRON_SECRET), up to 10 live websites not checked in 24 h, as the account owner with **read-only** rights; 30-day retention | 🧪 | Never repairs anything |
+| Diagnose: fresh check, focus from the person's own words, failed-build log clues (missing package, type error, missing setting, dependency conflict, memory, lint), grouped runtime errors | 🧪 | Deterministic rules; Claude does the explaining |
+| Runtime errors: Vercel `GET /v1/projects/{id}/deployments/{id}/runtime-logs` (stream), read for a few seconds, grouped, redacted; only deployments Magic recorded for this website | 🧪 | Vercel documents no filters/limits; Magic reads ≤ 512 KB |
+| Database health: Supabase `GET /v1/projects/{ref}`, `/health?services=db,auth,rest,storage`, size via the read-only query endpoint | 🧪 | |
+| Repairs: `auto` (publish again, finish database setup, re-check domains/email, continue setup) run when asked; `approval` (roll back, undo rollback, wake paused database) only create a request; `manual` (reconnect). Only repairs the **current** check calls for run | 🧪 | |
+| Rollback / undo with approval: `POST /v1/projects/{id}/rollback/{dpl}` and `POST /v10/projects/{id}/promote/{dpl}`; state from `?rollbackInfo=true` → `lastAliasRequest`. Approval page warns that Vercel stops auto-publishing after a rollback, Hobby = previous version only, and database changes aren't rolled back. Refuses if the website moved Vercel project since the request | 🧪 | Checked against vercel.com/docs (2026-12-12) |
+| Wake a paused database with approval: `POST /v1/projects/{ref}/restore`; 402 explained (free-project limit / plan) | 🧪 | Checked against supabase.com/docs (2026-12-12) |
+| Schema (`20261214_magic_maintenance.sql`): `run_id`/`area` on health rows, `health_status`/`health_checked_at` on projects (customers can't change them: trigger), cron job | 🧪 | Applies + replays; `maintenance_rls.sql` |
+| UI: new **Health** tab (check, results, repairs), health card on Overview, "Live version" panel with rollback / undo on Deployments, approval page for both new actions | 🧪 | |
+| MCP (live stage 8): `magic_health_check`, `magic_diagnose`, `magic_plan_repair`, `magic_get_runtime_errors`, `magic_get_database_health` (read-only), `magic_execute_repair`, `magic_rollback_deployment` (approval-gated) | 🧪 | 8b tools (nameserver migration, redirects, backups, restore plans, costs, security audit) stay hidden until built |
+| Against real Vercel/Supabase accounts | ⏳ | Runtime-log stream framing and rollback job timing are per the docs, not yet seen live |
+
+### Verification run (Stage 8a)
+
+* `npx tsc --noEmit`: clean · `npm run build`: success
+* `npm run test:magic`: 130/130 · `npm run test:magic:db`: 9 SQL suites pass (migrations apply + replay)
+* Service e2e (not committed): health 13/13 (fake Vercel, Supabase Management API, live site); workflow, Vercel, Supabase, domains, email, GitHub re-run
+
+### To activate Stage 8a
+
+1. Merge: the migration applies automatically and schedules `magic-health-hourly` (needs pg_cron + `call_app_cron`, as for the workflow tick).
+2. Nothing to register. Uses the existing `CRON_SECRET`.
+
+## Next: Stage 8b (nameserver migration, redirects, security audit, backups, costs)

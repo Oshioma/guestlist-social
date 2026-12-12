@@ -260,7 +260,7 @@ async function addVercelDnsRecords(t: Target, apex: string, needed: DomainInstru
 }
 
 /** HTTPS works (any HTTP answer after a TLS handshake). Only called for addresses Vercel says point at it. */
-async function httpsWorks(host: string): Promise<boolean> {
+export async function httpsWorks(host: string): Promise<boolean> {
   const h = normalizeHostname(host);
   if (!h || h !== host) return false;
   const ctrl = new AbortController();

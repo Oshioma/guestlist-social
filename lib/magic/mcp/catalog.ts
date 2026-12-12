@@ -67,8 +67,8 @@ export const MAGIC_TOOLS: readonly MagicToolInfo[] = [
   t("magic_check_domain_availability", "Domains", 7, "read", "Check whether a domain can be registered through Vercel, and its price."),
   t("magic_connect_domain", "Domains", 7, "write", "Connect a domain the user owns to the website on Vercel and show the exact DNS records to add."),
   t("magic_check_dns", "Domains", 7, "read", "Check DNS records, propagation and the SSL certificate."),
-  t("magic_plan_nameserver_migration", "Domains", 8, "read", "Snapshot existing DNS records and plan an optional move to Vercel nameservers."),
-  t("magic_configure_redirects", "Domains", 8, "sensitive", "Set www ↔ apex and other redirects."),
+  t("magic_plan_nameserver_migration", "Domains", 8.5, "read", "Snapshot existing DNS records and plan an optional move to Vercel nameservers."),
+  t("magic_configure_redirects", "Domains", 8.5, "sensitive", "Set www ↔ apex and other redirects."),
   // Email — "Magic Email"
   t("magic_configure_email", "Email", 7, "write", "Register the sending domain with Resend, add its DNS records on Vercel DNS, and finish email setup once verified."),
   t("magic_verify_email_domain", "Email", 7, "read", "Check SPF, DKIM and DMARC and show any records still missing."),
@@ -78,11 +78,11 @@ export const MAGIC_TOOLS: readonly MagicToolInfo[] = [
   t("magic_diagnose", "Maintenance", 8, "read", "Diagnose a reported problem."),
   t("magic_plan_repair", "Maintenance", 8, "read", "Propose a repair plan."),
   t("magic_execute_repair", "Maintenance", 8, "sensitive", "Carry out an approved repair plan."),
-  t("magic_create_backup", "Maintenance", 8, "write", "Back up supported resources."),
-  t("magic_list_backups", "Maintenance", 8, "read", "List backups."),
-  t("magic_plan_restore", "Maintenance", 8, "read", "Plan a restore (execution requires approval)."),
-  t("magic_get_costs", "Maintenance", 8, "read", "Estimate platform costs where reliable data exists."),
-  t("magic_security_audit", "Maintenance", 8, "read", "Audit security settings across services."),
+  t("magic_create_backup", "Maintenance", 8.5, "write", "Back up supported resources."),
+  t("magic_list_backups", "Maintenance", 8.5, "read", "List backups."),
+  t("magic_plan_restore", "Maintenance", 8.5, "read", "Plan a restore (execution requires approval)."),
+  t("magic_get_costs", "Maintenance", 8.5, "read", "Estimate platform costs where reliable data exists."),
+  t("magic_security_audit", "Maintenance", 8.5, "read", "Audit security settings across services."),
 ];
 
 /** Natural-language entry points and the tools they map to. */
@@ -108,9 +108,9 @@ export function toolsAvailableAtStage(stage: number): MagicToolInfo[] {
 }
 
 /** Current build stage of the MCP server. Bumped as stages ship. */
-export const MAGIC_MCP_LIVE_STAGE = 7;
+export const MAGIC_MCP_LIVE_STAGE = 8;
 
-/** Display a stage number: 7.5 is "7b" (email, after domains). */
+/** Display a stage number: 7.5 is "7b" (email, after domains), 8.5 is "8b". */
 export function stageLabel(stage: number): string {
   return Number.isInteger(stage) ? String(stage) : `${Math.floor(stage)}b`;
 }

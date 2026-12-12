@@ -314,6 +314,28 @@ Decisions:
 * **Disconnect** revokes the grant (`POST /v1/oauth/revoke`, experimental) and
   deletes sign-in tokens; databases keep running.
 
+## 7d. Maintenance (Stage 8a)
+
+`lib/magic/maintenance.ts` (pure) defines checks (`ok/warn/fail/unknown`), the
+repair catalogue and parsers; `lib/magic/server/health.ts` runs them for the
+website, MCP tools and pg_cron.
+
+* **Health check** reads from GitHub, Vercel (`?rollbackInfo=true` for rollback
+  state), the live URL, each domain's HTTPS, Supabase (`/v1/projects/{ref}`,
+  `/health`, size) and Resend (read-only). One run = rows in
+  `magic_health_checks` sharing a `run_id`; `magic_projects.health_status`
+  holds the summary. Hourly pg_cron job `magic-health-hourly` checks up to ten
+  live websites a run, each at most once a day, acting read-only for the owner.
+* **Repairs** each have a mode. `auto`: idempotent, nothing removed or replaced
+  (`deployLatest`, `advanceDatabase`, `checkDomains`, `checkEmail`,
+  `resumeSetup`). `approval`: `vercel.set_production` (rollback/promote) and
+  `supabase.restore_project` approvals; the plan stores the exact deployment /
+  ref and the Vercel project id, and is refused if either changed. `manual`:
+  reconnect. `executeRepairs` re-runs the health check first and only runs
+  repairs it still calls for.
+* **Diagnose** = health check + focus from the person's words + build-log clues
+  for the newest failed production deployment + grouped runtime errors.
+
 ## 8. Project intelligence
 
 `magic_project_context` (summary, architecture, decisions, known issues,

@@ -167,6 +167,16 @@ a `RESEND_API_KEY` it didn't set, never replaces another SMTP server, and on Ver
 can't inject headers; the test email escapes the website name and goes only to the account owner (or the
 signed-in person who asked). The metadata document is public and holds no secrets.
 
+## Maintenance (Stage 8a)
+Health checks only read from the platforms; scheduled checks run as the account owner with `canWrite: false`
+and never repair. A repair runs only if a fresh health check calls for it, and only for people/Claude with write
+access. Rolling back, undoing a rollback and waking a paused database are approvals: Claude can request them but
+never approve, the plan pins the exact deployment (or database ref) and Vercel project, and execution refuses if
+the website moved since. Runtime-log reads are limited to deployments Magic recorded for that website (ids are
+validated before they reach a URL), run against a fixed host for a few seconds and ≤ 512 KB, and are redacted.
+The health summary on `magic_projects` can't be changed by customers (trigger). Every service-role query is
+filtered by account.
+
 ## Rate limiting
 Postgres fixed-window limiter (`check_rate_limit`) on sign-up, sign-in and DNS
 lookups (web and MCP). Stage 2 adds: client registration 30/h per IP, token

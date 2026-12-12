@@ -3,7 +3,8 @@ import { loadProjectPage } from "../load";
 import { getProjectRows } from "@/lib/magic/server/queries";
 import { TabSection, StageNote } from "../../../../_components/TabSection";
 import { formatDate } from "../../../../_components/status";
-import { getProjectHosting } from "@/lib/magic/server/vercel";
+import { getProductionState, getProjectHosting, type DeploymentInfo } from "@/lib/magic/server/vercel";
+import { RollbackPanel, type RollbackView } from "./RollbackPanel";
 import { BuildLog } from "./BuildLog";
 
 export const dynamic = "force-dynamic";
@@ -19,6 +20,17 @@ export default async function DeploymentsPage({ params }: { params: Promise<{ id
   const { ctx, actor, project } = await loadProjectPage(id, "/deployments");
   // Pull the latest from Vercel first (records them for this project only), then read through RLS.
   const hosting = await getProjectHosting(actor, project.id, { live: true }).catch(() => null);
+  const prod = hosting ? await getProductionState(actor, project.id).catch(() => null) : null;
+  const label = (d: DeploymentInfo | undefined) => (d ? (d.commitMessage?.split("\n")[0]?.slice(0, 80) ? `"${d.commitMessage.split("\n")[0].slice(0, 80)}"` : d.id) : null);
+  const rollback: RollbackView | null = prod
+    ? {
+        currentLabel: label(prod.deployments.find((d) => d.id === prod.currentId)) ?? (prod.currentId ? prod.currentId : null),
+        rolledBack: prod.rolledBack,
+        changing: prod.changing,
+        canUndo: !!prod.newestReadyId && prod.newestReadyId !== prod.currentId,
+        targets: prod.rollbackTargets.slice(0, 5).map((t) => ({ id: t.id, label: label(prod.deployments.find((d) => d.id === t.id)) ?? t.id, createdAt: t.createdAt })),
+      }
+    : null;
   const rows = await getProjectRows<Deployment>(
     ctx,
     "magic_deployments",
@@ -61,7 +73,13 @@ export default async function DeploymentsPage({ params }: { params: Promise<{ id
       ]}
       emptyTitle="No deployments yet"
       emptyBody="Your first deployment happens when you put the website on Vercel (Infrastructure page), and you'll get a live link straight away."
-      aside={<StageNote stage="Rollback: Stage 8">Build logs have secrets removed. One-step rollback arrives in a later stage.</StageNote>}
+      aside={
+        rollback ? (
+          <RollbackPanel projectId={project.id} view={rollback} canWrite={ctx.canWrite} />
+        ) : (
+          <StageNote stage="Rollback">Build logs have secrets removed. Once the website is live on Vercel, you can roll back to an earlier version here.</StageNote>
+        )
+      }
     />
   );
 }

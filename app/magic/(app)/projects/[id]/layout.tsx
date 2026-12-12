@@ -10,6 +10,7 @@ export default async function ProjectLayout({ children, params }: { children: Re
 
   const tabs = [
     { href: base, label: "Overview", exact: true },
+    { href: `${base}/health`, label: "Health" },
     { href: `${base}/infrastructure`, label: "Infrastructure" },
     { href: `${base}/deployments`, label: "Deployments" },
     { href: `${base}/database`, label: "Database" },
