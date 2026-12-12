@@ -3,6 +3,9 @@
 import * as tus from "tus-js-client";
 import { createClient } from "@/lib/supabase/client";
 import {
+  BRAND_BUCKET,
+  LOGO_MAX_BYTES,
+  LOGO_MIME_TYPES,
   MUSIC_BUCKET,
   MUSIC_EXTENSIONS,
   MUSIC_MAX_BYTES,
@@ -135,6 +138,28 @@ function startTusUpload(
       void upload?.abort(true);
     },
   };
+}
+
+const LOGO_EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" };
+
+/** Returns an error message, or null when the logo can be uploaded. */
+export function validateLogoFile(file: File): string | null {
+  if (!(LOGO_MIME_TYPES as readonly string[]).includes(file.type)) {
+    return "Use a PNG (best: with a transparent background), JPG or WebP image";
+  }
+  if (file.size <= 0) return "This file is empty";
+  if (file.size > LOGO_MAX_BYTES) return `Too large — the limit is ${formatBytes(LOGO_MAX_BYTES)}`;
+  return null;
+}
+
+/** Small file → one plain upload to the private brand bucket. Returns the path. */
+export async function uploadBrandLogo(file: File, clientId: number): Promise<string> {
+  const path = `${clientId}/logo-${newId()}.${LOGO_EXT[file.type] ?? "png"}`;
+  const { error } = await createClient()
+    .storage.from(BRAND_BUCKET)
+    .upload(path, file, { contentType: file.type, upsert: false });
+  if (error) throw error;
+  return path;
 }
 
 export function friendlyUploadError(err: unknown): string {

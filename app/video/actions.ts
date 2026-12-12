@@ -8,9 +8,12 @@ import { getMemberAccess } from "@/lib/auth/permissions";
 import { pokeVideoWorker } from "@/lib/video/worker";
 import {
   ASPECTS,
+  BRAND_BUCKET,
+  BRAND_FONTS,
   CAPTION_STYLES,
   DERIVED_BUCKET,
   GRADES,
+  LOGO_POSITIONS,
   MUSIC_BUCKET,
   MUSIC_EXTENSIONS,
   ORIGINALS_BUCKET,
@@ -1328,6 +1331,170 @@ export async function fixCaptions(input: z.input<typeof CaptionFixInput>): Promi
     if (error) return { ok: false, error: error.message };
   }
   await logFeedback({ project_id: reel.project_id, reel_id: reelId, action: "captions_fixed", detail: { count: edits.length } });
+  await reelChanged(reelId, reel.project_id);
+  return { ok: true };
+}
+
+// ── Branding ───────────────────────────────────────────────────────────────
+
+const Hex = z
+  .string()
+  .trim()
+  .regex(/^#[0-9A-Fa-f]{6}$/, "Colours look like #1A2B3C")
+  .transform((v) => v.toUpperCase());
+
+const BrandKitInput = z.object({
+  clientId: z.number().int().positive(),
+  watermark: z.boolean(),
+  logoPosition: z.enum(LOGO_POSITIONS),
+  logoScale: z.number().min(0.08).max(0.35),
+  logoOpacity: z.number().min(0.2).max(1),
+  primaryColor: Hex.nullable(),
+  accentColor: Hex.nullable(),
+  font: z.enum(BRAND_FONTS),
+  endCard: z.boolean(),
+  endCardText: z.string().trim().max(120, "Keep the end card line under 120 characters"),
+  endCardS: z.number().min(1).max(5),
+  endCardBg: Hex,
+});
+
+// Saved kits apply to reels made from now on (existing reels change when
+// they're next made, so a kit tweak doesn't re-render a whole client).
+export async function saveBrandKit(input: z.input<typeof BrandKitInput>): Promise<Result> {
+  await staff();
+  const parsed = BrandKitInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the brand kit" };
+  const k = parsed.data;
+  const supabase = await createClient();
+  const { data: c } = await supabase.from("clients").select("id").eq("id", k.clientId).maybeSingle();
+  if (!c) return { ok: false, error: "Client not found" };
+  const { error } = await supabase.from("video_brand_kits").upsert({
+    client_id: k.clientId,
+    watermark: k.watermark,
+    logo_position: k.logoPosition,
+    logo_scale: Math.round(k.logoScale * 100) / 100,
+    logo_opacity: Math.round(k.logoOpacity * 100) / 100,
+    primary_color: k.primaryColor,
+    accent_color: k.accentColor,
+    font: k.font,
+    end_card: k.endCard,
+    end_card_text: k.endCardText,
+    end_card_s: Math.round(k.endCardS * 10) / 10,
+    end_card_bg: k.endCardBg,
+  });
+  if (error) return { ok: false, error: error.message };
+  revalidatePath(`/video/clients/${k.clientId}`);
+  return { ok: true };
+}
+
+const LogoInput = z.object({
+  clientId: z.number().int().positive(),
+  storagePath: z.string().min(3).max(300),
+});
+
+// Called after the browser uploads the logo to the private brand bucket.
+export async function setBrandLogo(input: z.input<typeof LogoInput>): Promise<Result> {
+  await staff();
+  const parsed = LogoInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Upload the logo again" };
+  const { clientId, storagePath } = parsed.data;
+  if (!storagePath.startsWith(`${clientId}/`) || !/\.(png|jpe?g|webp)$/i.test(storagePath) || storagePath.includes("..")) {
+    return { ok: false, error: "Upload path doesn't match" };
+  }
+  const supabase = await createClient();
+  const { data: c } = await supabase.from("clients").select("id").eq("id", clientId).maybeSingle();
+  if (!c) return { ok: false, error: "Client not found" };
+  const { data: before } = await supabase
+    .from("video_brand_kits")
+    .select("logo_path")
+    .eq("client_id", clientId)
+    .maybeSingle();
+  const { error } = before
+    ? await supabase.from("video_brand_kits").update({ logo_path: storagePath }).eq("client_id", clientId)
+    : await supabase.from("video_brand_kits").insert({ client_id: clientId, logo_path: storagePath });
+  if (error) return { ok: false, error: error.message };
+  if (before?.logo_path && before.logo_path !== storagePath) {
+    await supabase.storage.from(BRAND_BUCKET).remove([before.logo_path as string]);
+  }
+  revalidatePath(`/video/clients/${clientId}`);
+  return { ok: true };
+}
+
+export async function removeBrandLogo(clientId: number): Promise<Result> {
+  await staff();
+  if (!Number.isInteger(clientId) || clientId <= 0) return { ok: false, error: "Client not found" };
+  const supabase = await createClient();
+  const { data: kit } = await supabase
+    .from("video_brand_kits")
+    .select("logo_path")
+    .eq("client_id", clientId)
+    .maybeSingle();
+  if (!kit?.logo_path) return { ok: true };
+  const { error } = await supabase.from("video_brand_kits").update({ logo_path: null }).eq("client_id", clientId);
+  if (error) return { ok: false, error: error.message };
+  await supabase.storage.from(BRAND_BUCKET).remove([kit.logo_path as string]);
+  revalidatePath(`/video/clients/${clientId}`);
+  return { ok: true };
+}
+
+const ProjectBrandingInput = z.object({
+  projectId: z.string().uuid(),
+  enabled: z.boolean(),
+});
+
+export async function saveProjectBranding(input: z.input<typeof ProjectBrandingInput>): Promise<Result> {
+  await staff();
+  const parsed = ProjectBrandingInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Check the branding setting" };
+  const { projectId, enabled } = parsed.data;
+  const supabase = await createClient();
+  const { data: p } = await supabase.from("video_projects").select("id, branding").eq("id", projectId).maybeSingle();
+  if (!p) return { ok: false, error: "Project not found" };
+  if (Boolean(p.branding) === enabled) return { ok: true };
+  const { error } = await supabase.from("video_projects").update({ branding: enabled }).eq("id", projectId);
+  if (error) return { ok: false, error: error.message };
+  const { data: reels } = await supabase
+    .from("video_reels")
+    .select("id, settings, rendered_version, status")
+    .eq("project_id", projectId);
+  for (const r of reels ?? []) {
+    const own = ((r.settings ?? {}) as { branding?: { enabled?: boolean } }).branding ?? {};
+    if (own.enabled === undefined && r.rendered_version != null && r.status !== "queued" && r.status !== "rendering") {
+      await reelChanged(r.id as string, projectId);
+    }
+  }
+  revalidatePath(`/video/projects/${projectId}`);
+  return { ok: true };
+}
+
+const ReelBrandingInput = z.object({
+  reelId: z.string().uuid(),
+  enabled: z.boolean().nullable(), // null = as project
+});
+
+export async function saveReelBranding(input: z.input<typeof ReelBrandingInput>): Promise<Result> {
+  await staff();
+  const parsed = ReelBrandingInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Check the branding setting" };
+  const { reelId, enabled } = parsed.data;
+  const supabase = await createClient();
+  const { data: reel } = await supabase
+    .from("video_reels")
+    .select("id, project_id, status, settings")
+    .eq("id", reelId)
+    .maybeSingle();
+  if (!reel) return { ok: false, error: "Reel not found" };
+  if (reel.status === "queued" || reel.status === "rendering") {
+    return { ok: false, error: "Wait for this reel to finish being made, then change the branding." };
+  }
+  const before = (reel.settings ?? {}) as Record<string, unknown>;
+  const current = (before.branding as { enabled?: boolean } | undefined)?.enabled ?? null;
+  if (current === enabled) return { ok: true };
+  const settings: Record<string, unknown> = { ...before };
+  if (enabled === null) delete settings.branding;
+  else settings.branding = { enabled };
+  const { error } = await supabase.from("video_reels").update({ settings }).eq("id", reelId);
+  if (error) return { ok: false, error: error.message };
   await reelChanged(reelId, reel.project_id);
   return { ok: true };
 }

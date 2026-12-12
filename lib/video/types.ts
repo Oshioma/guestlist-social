@@ -57,6 +57,75 @@ export type MusicTrack = {
 };
 export type MusicTrackView = MusicTrack & { play_url: string | null; client_name: string | null };
 
+export const BRAND_BUCKET = "video-brand";
+export const LOGO_MIME_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
+export const LOGO_MAX_BYTES = 10 * 1024 * 1024; // 10 MB
+export const BRAND_FONTS = ["classic", "poppins", "anton", "bebas", "archivo", "serif"] as const;
+export type BrandFont = (typeof BRAND_FONTS)[number];
+export const BRAND_FONT_LABEL: Record<BrandFont, string> = {
+  classic: "Classic sans (DejaVu Sans Bold)",
+  poppins: "Modern rounded (Poppins Bold)",
+  anton: "Tall condensed (Anton)",
+  bebas: "All caps poster (Bebas Neue)",
+  archivo: "Heavy and wide (Archivo Black)",
+  serif: "Elegant serif (DM Serif Display)",
+};
+export const LOGO_POSITIONS = ["top_left", "top_right", "bottom_left", "bottom_right"] as const;
+export type LogoPosition = (typeof LOGO_POSITIONS)[number];
+export const LOGO_POSITION_LABEL: Record<LogoPosition, string> = {
+  top_left: "Top left",
+  top_right: "Top right",
+  bottom_left: "Bottom left",
+  bottom_right: "Bottom right",
+};
+
+export type BrandKit = {
+  client_id: number;
+  logo_path: string | null;
+  watermark: boolean;
+  logo_position: LogoPosition;
+  logo_scale: number;
+  logo_opacity: number;
+  primary_color: string | null;
+  accent_color: string | null;
+  font: BrandFont;
+  end_card: boolean;
+  end_card_text: string;
+  end_card_s: number;
+  end_card_bg: string;
+};
+export type BrandKitView = BrandKit & { exists: boolean; logo_url: string | null };
+
+export function defaultBrandKit(clientId: number): BrandKit {
+  return {
+    client_id: clientId,
+    logo_path: null,
+    watermark: true,
+    logo_position: "top_right",
+    logo_scale: 0.18,
+    logo_opacity: 0.85,
+    primary_color: null,
+    accent_color: null,
+    font: "classic",
+    end_card: false,
+    end_card_text: "",
+    end_card_s: 2,
+    end_card_bg: "#000000",
+  };
+}
+
+// Same rule as the worker (brand.text_on): black or white, whichever reads
+// better on the colour.
+export function textOn(hex: string): "#000000" | "#FFFFFF" {
+  const c = hex.replace("#", "");
+  const lin = (i: number) => {
+    const v = parseInt(c.slice(i, i + 2), 16) / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  const lum = 0.2126 * lin(0) + 0.7152 * lin(2) + 0.0722 * lin(4);
+  return (lum + 0.05) / 0.05 > 1.05 / (lum + 0.05) ? "#000000" : "#FFFFFF";
+}
+
 export const CAPTION_STYLES = ["bold", "karaoke", "boxed", "minimal"] as const;
 export type CaptionStyle = (typeof CAPTION_STYLES)[number];
 export const CAPTION_STYLE_LABEL: Record<CaptionStyle, string> = {
@@ -124,6 +193,7 @@ export type VideoProject = {
   music_volume: number;
   captions: boolean;
   caption_style: CaptionStyle;
+  branding: boolean;
   created_at: string;
   updated_at: string;
 };
@@ -197,6 +267,15 @@ export type ReelView = {
     captions?: { enabled?: boolean; style?: CaptionStyle };
     captions_used?: { style: CaptionStyle; lines: number } | null;
     caption_lines?: CaptionLine[];
+    // Absent = follow the project.
+    branding?: { enabled?: boolean };
+    branding_used?: {
+      watermark: boolean;
+      font: BrandFont;
+      primary: string | null;
+      accent: string | null;
+      end_card: boolean;
+    } | null;
   };
   play_url: string | null;
   download_url: string | null;

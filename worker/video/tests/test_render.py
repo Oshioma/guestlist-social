@@ -106,7 +106,7 @@ class FakeSupa:
         self.store, self.removed, self.signed = {}, [], []
 
     def select_one(self, table, match, columns="*"):
-        r = self.t[table].get(next(iter(match.values())))
+        r = self.t.get(table, {}).get(next(iter(match.values())))
         return dict(r) if r else None
 
     def select_many(self, table, params, columns="*"):

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import {
+  getBrandKit,
   getClient,
   getProject,
   listActiveJobs,
@@ -22,6 +23,7 @@ import RecheckButton from "./RecheckButton";
 import ReelPlan from "./ReelPlan";
 import MusicCard from "./MusicCard";
 import CaptionsCard from "./CaptionsCard";
+import BrandingCard from "./BrandingCard";
 
 export const dynamic = "force-dynamic";
 
@@ -30,13 +32,14 @@ export default async function VideoProjectPage({ params }: { params: Promise<{ i
   const project = await getProject(id);
   if (!project) notFound();
 
-  const [client, assets, jobs, failedJobs, presets, tracks] = await Promise.all([
+  const [client, assets, jobs, failedJobs, presets, tracks, kit] = await Promise.all([
     getClient(project.client_id),
     listProjectAssets(project.id),
     listActiveJobs(project.id),
     listFailedJobs(project.id),
     listStylePresets(true),
     listMusicTracks(project.client_id, { withUrls: true }),
+    getBrandKit(project.client_id),
   ]);
   const segments = await listProjectSegments(project.id, assets);
   const reels = await listProjectReels(project.id, assets, segments);
@@ -223,6 +226,12 @@ export default async function VideoProjectPage({ params }: { params: Promise<{ i
             projectId={project.id}
             enabled={Boolean(project.captions)}
             style={project.caption_style ?? "bold"}
+          />
+          <BrandingCard
+            projectId={project.id}
+            enabled={project.branding ?? true}
+            kit={kit}
+            clientName={client?.name ?? "This client"}
           />
           <Card className="space-y-3">
             <h2 className="text-base font-semibold">Brief</h2>
