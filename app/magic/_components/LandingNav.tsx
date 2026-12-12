@@ -1,3 +1,4 @@
+import "../landing-refresh.css";
 import Link from "next/link";
 import { Brand } from "./Brand";
 

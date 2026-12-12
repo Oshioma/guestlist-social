@@ -1,4 +1,3 @@
-import "./landing-refresh.css";
 import Link from "next/link";
 import { LandingNav } from "./_components/LandingNav";
 import { LaunchPreview } from "./_components/LaunchPreview";
