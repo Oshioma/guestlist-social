@@ -3,7 +3,8 @@
 import { useState, useTransition } from "react";
 import { formatBytes, formatDuration, friendlyJobError } from "@/lib/video/types";
 import type { AssetWithUrls, JobRow } from "@/lib/video/server";
-import { removeVideoAsset, retryAnalysis, retryVideoAsset } from "../../actions";
+import { removeVideoAsset, retryAnalysis, retryVideoAsset, rotateAsset } from "../../actions";
+import TurnedVideo from "../../_components/TurnedVideo";
 import { Pill } from "../../_components/ui";
 
 export default function AssetGrid({
@@ -87,6 +88,21 @@ export default function AssetGrid({
                         Retry
                       </button>
                     )}
+                    {a.status === "ready" && (
+                      <button
+                        className="text-zinc-500 hover:text-zinc-900 disabled:opacity-40"
+                        disabled={pending}
+                        title="Turn the picture 90° clockwise (for footage filmed with the camera on its side)"
+                        onClick={() =>
+                          start(async () => {
+                            const r = await rotateAsset(a.id);
+                            setError(r.ok ? null : r.error);
+                          })
+                        }
+                      >
+                        Rotate
+                      </button>
+                    )}
                     {a.status === "failed" && (
                       <button
                         className="font-medium text-zinc-900 underline disabled:opacity-40"
@@ -134,7 +150,14 @@ export default function AssetGrid({
           aria-modal="true"
         >
           <div className="w-full max-w-4xl" onClick={(e) => e.stopPropagation()}>
-            <video src={preview.preview_url} controls autoPlay playsInline className="max-h-[80vh] w-full rounded-xl bg-black" />
+            <TurnedVideo
+              rotation={preview.rotation}
+              src={preview.preview_url}
+              controls
+              autoPlay
+              playsInline
+              className="max-h-[80vh] w-full rounded-xl bg-black"
+            />
             <div className="mt-2 flex items-center justify-between text-sm text-white">
               <span className="truncate">{preview.original_filename}</span>
               <button className="underline" onClick={() => setPreview(null)}>
@@ -164,6 +187,9 @@ function AssetStatus({
     ) : (
       <Pill tone="grey">Waiting to analyse</Pill>
     );
+  }
+  if (job?.kind === "orient") {
+    return job.status === "running" ? <Pill tone="blue">Turning…</Pill> : <Pill tone="grey">Waiting to turn</Pill>;
   }
   if (asset.status === "ready") {
     if (analysisFailed) return <Pill tone="red">Analysis failed</Pill>;

@@ -192,6 +192,30 @@ export async function retryAnalysis(assetId: string): Promise<Result> {
   return { ok: true };
 }
 
+// Turn a file another 90° clockwise (camera held sideways and the automatic
+// check got it wrong). The worker turns its thumbnails, resets the automatic
+// framing and re-makes any reels that use it.
+export async function rotateAsset(assetId: string): Promise<Result & { rotation?: number }> {
+  await staff();
+  const id = z.string().uuid().safeParse(assetId);
+  if (!id.success) return { ok: false, error: "File not found" };
+  const supabase = await createClient(); // RLS: staff only
+  const { data: asset } = await supabase
+    .from("video_assets")
+    .select("id, project_id, status")
+    .eq("id", id.data)
+    .maybeSingle();
+  if (!asset) return { ok: false, error: "File not found" };
+  if (asset.status !== "ready") return { ok: false, error: "The file isn't ready yet" };
+  const admin = createAdminClient();
+  const { data, error } = await admin.rpc("video_rotate_asset", { p_asset: id.data });
+  if (error) return { ok: false, error: error.message };
+  if (data == null) return { ok: false, error: "Still turning this file — try again in a moment." };
+  await pokeVideoWorker();
+  if (asset.project_id) revalidatePath(`/video/projects/${asset.project_id}`);
+  return { ok: true, rotation: Number(data) };
+}
+
 export async function archiveVideoProject(id: string): Promise<Result> {
   await staff();
   const supabase = await createClient();

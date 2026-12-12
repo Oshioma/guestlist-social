@@ -16,8 +16,15 @@ import traceback
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
+from . import orient
 from .media import MediaError, make_proxy, make_thumbnail, probe
-from .pipeline import ConfigError, handle_analyse, handle_match, handle_plan
+from .pipeline import (
+    ConfigError,
+    handle_analyse,
+    handle_match,
+    handle_orient,
+    handle_plan,
+)
 from .produce import (
     handle_edit,
     handle_export,
@@ -30,7 +37,7 @@ log = logging.getLogger("gl_video")
 
 ORIGINALS = "video-originals"
 DERIVED = "video-derived"
-KINDS = ["ingest", "analyse", "match", "plan", "edit", "render", "export", "purge_original", "music", "transcribe"]
+KINDS = ["ingest", "analyse", "match", "plan", "edit", "render", "export", "purge_original", "music", "transcribe", "orient"]
 HEARTBEAT_S = 10
 
 
@@ -78,6 +85,11 @@ def handle_ingest(job: Job) -> None:
         proxy = os.path.join(tmp, "proxy.mp4")
         job.progress(5, "Making thumbnail", force=True)
         make_thumbnail(src, thumb, info)
+        if orient.normalise(asset.get("rotation")):  # already known sideways: keep the thumbnail upright
+            with open(thumb, "rb") as fh:
+                data = orient.rotate_jpeg(fh.read(), asset["rotation"])
+            with open(thumb, "wb") as fh:
+                fh.write(data)
         supa.upload_file(DERIVED, f"{prefix}/thumb.jpg", thumb, "image/jpeg")
         supa.update("video_assets", {"id": asset["id"]}, {"thumbnail_path": f"{prefix}/thumb.jpg"})
 
@@ -116,6 +128,7 @@ HANDLERS: dict[str, Callable[[Job], None]] = {
     "purge_original": handle_purge_original,
     "music": handle_music,
     "transcribe": handle_transcribe,
+    "orient": handle_orient,
 }
 
 

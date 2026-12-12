@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { FIX_LABEL, FLAG_LABEL, formatDuration, type SegmentView } from "@/lib/video/types";
+import TurnedVideo from "../../_components/TurnedVideo";
 import { Chip, Pill } from "../../_components/ui";
 
 // Relevance at or above this counts as "fits the brief" — same cut-off the
@@ -121,7 +122,8 @@ export default function FootageBrowser({
         >
           <div className="w-full max-w-4xl" onClick={(e) => e.stopPropagation()}>
             {/* Media fragment: plays just this moment of the file. */}
-            <video
+            <TurnedVideo
+              rotation={preview.rotation}
               key={preview.id}
               src={`${preview.preview_url}#t=${preview.start_s.toFixed(2)},${preview.end_s.toFixed(2)}`}
               controls

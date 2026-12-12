@@ -63,6 +63,9 @@ class VisionProvider(Protocol):
 
     def describe_clip(self, seg_id: str, mp4: bytes, context: dict) -> Description | None: ...
 
+    # Optional: [{"up": "top|left|right|bottom", "confidence": 0..1}] per image.
+    # def orientation(self, jpegs: list[bytes]) -> list[dict]: ...
+
     usage: dict
 
 
@@ -125,6 +128,10 @@ def _to_desc(d: dict) -> Description:
     )
 
 
+ORIENT_SYSTEM = ("You check the orientation of video frames. Judge only which way is up in each image; "
+                 "don't describe the content.")
+
+
 class _ModelGone(Exception):
     """Gemini answered 404: this model name isn't available (any more)."""
 
@@ -160,10 +167,10 @@ class GeminiVision:
         pillars = [p for p in context.get("pillars", []) if p]
         return pillars + [c for c in GENERIC_CATEGORIES if c not in pillars]
 
-    def _call(self, parts: list[dict], schema: dict) -> list | dict:
+    def _call(self, parts: list[dict], schema: dict, system: str | None = None) -> list | dict:
         while True:
             try:
-                return self._call_model(parts, schema)
+                return self._call_model(parts, schema, system or SYSTEM)
             except _ModelGone as gone:
                 i = self.models.index(self.model)
                 if i + 1 >= len(self.models):
@@ -174,13 +181,13 @@ class GeminiVision:
                 log.warning("Gemini model %s unavailable, trying %s", self.model, self.models[i + 1])
                 self.model = self.models[i + 1]
 
-    def _call_model(self, parts: list[dict], schema: dict) -> list | dict:
+    def _call_model(self, parts: list[dict], schema: dict, system: str = "") -> list | dict:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
         config: dict = {"responseMimeType": "application/json", "responseSchema": schema}
         if self.model.startswith(("gemini-1", "gemini-2")):
             config["temperature"] = 0.2   # Gemini 3+ is tuned for its default temperature
         body = {
-            "systemInstruction": {"parts": [{"text": SYSTEM}]},
+            "systemInstruction": {"parts": [{"text": system or SYSTEM}]},
             "contents": [{"role": "user", "parts": parts}],
             "generationConfig": config,
         }
@@ -225,6 +232,26 @@ class GeminiVision:
             if desc.id:
                 by_id[desc.id] = desc
         return [by_id[s.id] for s in segs if s.id in by_id]
+
+    def orientation(self, jpegs: list[bytes]) -> list[dict]:
+        """Which edge of each image is the real top. For clips filmed with
+        the camera on its side (no rotation flag in the file)."""
+        parts: list[dict] = [{"text": (
+            f"These {len(jpegs)} images are frames from one video file. Some cameras record sideways when "
+            "held vertically. For each image, say which edge of the image is the real-world TOP: look at "
+            "people's heads, the floor and ceiling, the sky, gravity, furniture, and the direction of any text. "
+            "Answer 'top' if the image is already upright. Use low confidence when you can't tell."
+        )}]
+        for i, j in enumerate(jpegs):
+            parts.append({"text": f"Image {i}:"})
+            parts.append({"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(j).decode()}})
+        schema = {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
+            "image": {"type": "INTEGER"},
+            "up": {"type": "STRING", "enum": ["top", "left", "right", "bottom"]},
+            "confidence": {"type": "NUMBER"},
+        }, "required": ["image", "up", "confidence"]}}
+        out = self._call(parts, schema, system=ORIENT_SYSTEM)
+        return [d for d in out if isinstance(d, dict)] if isinstance(out, list) else []
 
     def describe_clip(self, seg_id: str, mp4: bytes, context: dict) -> Description | None:
         cats = self._categories(context)

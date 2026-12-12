@@ -34,8 +34,12 @@ import {
   trimShot,
   updateShot,
 } from "../../../../actions";
+import TurnedVideo from "../../../../_components/TurnedVideo";
 import { Pill, inputCls, primaryBtn, secondaryBtn } from "../../../../_components/ui";
 import { useDraft } from "../../../../_components/useDraft";
+
+// A moment of a footage file to play in the preview pop-up.
+type PreviewClip = { url: string; start: number; end: number; label: string; rotation: number };
 
 type Job = { kind: string; status: string; progress: number; message: string | null } | null;
 
@@ -72,7 +76,7 @@ export default function ReelEditor(props: Props) {
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<Record<string, string>>({}); // shot id → open panel
-  const [preview, setPreview] = useState<{ url: string; start: number; end: number; label: string } | null>(null);
+  const [preview, setPreview] = useState<PreviewClip | null>(null);
   const [adding, setAdding] = useState(false);
   const [dragId, setDragId] = useState<string | null>(null);
 
@@ -237,7 +241,13 @@ export default function ReelEditor(props: Props) {
                 setPanel={(p) => setOpen((o) => ({ ...o, [s.id]: o[s.id] === p ? "" : p }))}
                 onPlay={() =>
                   s.preview_url &&
-                  setPreview({ url: s.preview_url, start: s.src_start_s, end: s.src_end_s, label: `${s.filename}` })
+                  setPreview({
+                    url: s.preview_url,
+                    start: s.src_start_s,
+                    end: s.src_end_s,
+                    label: `${s.filename}`,
+                    rotation: s.rotation,
+                  })
                 }
                 run={run}
               />
@@ -291,7 +301,8 @@ export default function ReelEditor(props: Props) {
           aria-modal="true"
         >
           <div className="w-full max-w-4xl" onClick={(e) => e.stopPropagation()}>
-            <video
+            <TurnedVideo
+              rotation={preview.rotation}
               key={`${preview.url}${preview.start}${preview.end}`}
               src={`${preview.url}#t=${preview.start.toFixed(2)},${preview.end.toFixed(2)}`}
               controls
@@ -425,7 +436,7 @@ function TrimPanel({
   shot: ShotView;
   busy: boolean;
   run: Run;
-  onPreview: (p: { url: string; start: number; end: number; label: string }) => void;
+  onPreview: (p: PreviewClip) => void;
   close: () => void;
 }) {
   const max = s.asset_duration_s ?? s.src_end_s + 10;
@@ -467,7 +478,7 @@ function TrimPanel({
         <button
           className={secondaryBtn}
           disabled={!s.preview_url || end <= start}
-          onClick={() => s.preview_url && onPreview({ url: s.preview_url, start, end, label: s.filename })}
+          onClick={() => s.preview_url && onPreview({ url: s.preview_url, start, end, label: s.filename, rotation: s.rotation })}
         >
           Preview
         </button>
@@ -499,7 +510,7 @@ function Picker({
   alternatives: Alt[];
   busy: boolean;
   onPick: (segmentId: string) => void;
-  onPreview: (p: { url: string; start: number; end: number; label: string }) => void;
+  onPreview: (p: PreviewClip) => void;
   verb: string;
 }) {
   const [all, setAll] = useState(false);
@@ -517,7 +528,7 @@ function Picker({
             <button
               type="button"
               className="relative block aspect-video w-full bg-zinc-100"
-              onClick={() => a.preview_url && onPreview({ url: a.preview_url, start: a.start_s, end: a.end_s, label: a.filename })}
+              onClick={() => a.preview_url && onPreview({ url: a.preview_url, start: a.start_s, end: a.end_s, label: a.filename, rotation: a.rotation })}
             >
               {a.thumbnail_url && (
                 // eslint-disable-next-line @next/next/no-img-element

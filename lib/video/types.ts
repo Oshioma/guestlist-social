@@ -230,8 +230,9 @@ export type ShotView = {
   crop: { cx0?: number; cy0?: number; cx1?: number; cy1?: number; zoom?: number; auto?: boolean };
   audio: { keep?: boolean; gain?: number };
   asset_duration_s: number | null;
-  src_w: number | null;
+  src_w: number | null; // upright size (after rotation)
   src_h: number | null;
+  rotation: number;
   has_audio: boolean;
 };
 
@@ -349,6 +350,7 @@ export type SegmentView = {
   score_interest: number | null;
   thumbnail_url: string | null;
   preview_url: string | null;
+  rotation: number;
   match: SegmentMatch | null;
 };
 
@@ -389,6 +391,10 @@ export type VideoAsset = {
   original_deleted_at: string | null;
   analysed_at: string | null;
   ai_summary: string | null;
+  // Degrees clockwise the picture is turned to stand upright (sideways
+  // camera). null = not checked yet. Set by analysis or the Rotate button.
+  rotation: number | null;
+  rotation_source: "auto" | "manual" | null;
   created_at: string;
 };
 
