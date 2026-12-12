@@ -97,7 +97,13 @@ export async function vercelRequest<T = unknown>(
     }
     if (res.ok || opts.allow?.includes(res.status)) return { status: res.status, data: data as T, headers: res.headers };
 
-    const err = typeof data === "object" && data && "error" in data ? (data as { error: { code?: string; message?: string } }).error : null;
+    // Most endpoints wrap errors as { error: { code, message } }; the registrar API returns { status, code, message }.
+    const err =
+      typeof data === "object" && data && "error" in data
+        ? (data as { error: { code?: string; message?: string } }).error
+        : typeof data === "object" && data && "code" in data
+          ? (data as { code?: string; message?: string })
+          : null;
     const code = typeof err?.code === "string" ? err.code : null;
     const message = typeof err?.message === "string" ? err.message : `HTTP ${res.status}`;
     const { kind, retryAfterMs } = classifyVercelError(res.status, res.headers, code);

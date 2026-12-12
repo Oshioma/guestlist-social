@@ -15,7 +15,10 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { MagicError, getProject, type Actor } from "./projects";
 import { audit } from "./audit";
 
-export type ApprovalAction = "supabase.create_database" | "supabase.apply_migration";
+export type ApprovalAction = "supabase.create_database" | "supabase.apply_migration" | "vercel.buy_domain";
+
+/** Actions where only the newest pending request per website counts. */
+const SINGLE_SHOT: readonly string[] = ["supabase.create_database", "vercel.buy_domain"];
 
 export type ApprovalRow = {
   id: string;
@@ -76,7 +79,7 @@ export async function requestApproval(
   const same = (pending ?? []).find((r) => (r.plan as Record<string, unknown>)?.fingerprint === fingerprint);
   if (same) return { approval: same as ApprovalRow, reused: true };
   // A newer request for the same single-shot action replaces an older one.
-  if (input.action === "supabase.create_database" && pending?.length) {
+  if (SINGLE_SHOT.includes(input.action) && pending?.length) {
     await admin.from("magic_approvals").update({ status: "expired" }).in("id", pending.map((r) => r.id)).eq("account_id", actor.accountId).eq("status", "pending");
   }
 

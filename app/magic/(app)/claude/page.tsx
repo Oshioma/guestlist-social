@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { requireMagicContext } from "@/lib/magic/server/context";
-import { MAGIC_COMMANDS, MAGIC_TOOLS, MAGIC_MCP_LIVE_STAGE } from "@/lib/magic/mcp/catalog";
+import { MAGIC_COMMANDS, MAGIC_TOOLS, MAGIC_MCP_LIVE_STAGE, stageLabel } from "@/lib/magic/mcp/catalog";
 import { originFromHeaders } from "@/lib/magic/mcp/http";
 import { resourceUrl } from "@/lib/magic/mcp/oauth";
 import { CopyButton } from "../../_components/CopyButton";
@@ -182,7 +182,7 @@ export default async function ClaudePage() {
                     <div className="mg-faint">
                       {MAGIC_TOOLS.filter((t) => t.family === f).map((t) => (
                         <div key={t.name}>
-                          <code>{t.name}</code> {t.stage <= MAGIC_MCP_LIVE_STAGE ? "· live" : `· stage ${t.stage}`}
+                          <code>{t.name}</code> {t.stage <= MAGIC_MCP_LIVE_STAGE ? "· live" : `· stage ${stageLabel(t.stage)}`}
                           {t.sensitivity === "sensitive" && " · needs approval"}
                         </div>
                       ))}

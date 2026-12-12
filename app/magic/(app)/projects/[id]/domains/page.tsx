@@ -1,61 +1,69 @@
 import type { Metadata } from "next";
 import { loadProjectPage } from "../load";
-import { getProjectRows } from "@/lib/magic/server/queries";
-import { DOMAIN_WORKFLOW_COPY, canonicalPair, type DomainWorkflow } from "@/lib/magic/domains";
-import { TabSection, StageNote } from "../../../../_components/TabSection";
-import { formatDate } from "../../../../_components/status";
+import { DOMAIN_WORKFLOW_COPY, type DomainWorkflow } from "@/lib/magic/domains";
+import { StageNote } from "../../../../_components/TabSection";
+import { getProjectDomains } from "@/lib/magic/server/domains";
+import { listVercelConnections } from "@/lib/magic/server/vercel";
+import { listApprovals } from "@/lib/magic/server/approvals";
+import { DomainsPanel } from "./DomainsPanel";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Domains" };
 
-type Domain = { hostname: string; is_canonical: boolean; redirect_to: string | null; workflow: string; dns_provider: string | null; verification_status: string; ssl_status: string; last_checked_at: string | null };
-
 export default async function DomainsPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const { ctx, project } = await loadProjectPage(id, "/domains");
-  const rows = await getProjectRows<Domain>(ctx, "magic_domains", project.id, "hostname, is_canonical, redirect_to, workflow, dns_provider, verification_status, ssl_status, last_checked_at");
+  const { ctx, actor, project } = await loadProjectPage(id, "/domains");
+  const [overview, connections, approvals] = await Promise.all([
+    getProjectDomains(actor, project.id),
+    listVercelConnections(ctx.accountId),
+    listApprovals(actor, { projectId: project.id, status: "pending", limit: 10 }),
+  ]);
   const workflow: DomainWorkflow = project.domain_workflow ?? "vercel_url";
-  const pair = project.primary_domain ? canonicalPair(project.primary_domain) : null;
+  const purchase = approvals.find((a) => a.action === "vercel.buy_domain" && new Date(a.expires_at).getTime() > Date.now());
 
   return (
-    <TabSection
-      title="Domains and redirects"
-      intro="Your website's addresses. Vercel looks after your domain, HTTPS certificate and redirects."
-      rows={rows}
-      advanced={ctx.mode === "advanced"}
-      columns={[
-        { key: "h", label: "Address", render: (r) => <strong>{r.hostname}</strong> },
-        { key: "r", label: "Role", render: (r) => (r.is_canonical ? "Main address" : r.redirect_to ? `Redirects to ${r.redirect_to}` : "Extra address") },
-        { key: "v", label: "Connected", render: (r) => <span className={`mg-badge ${r.verification_status === "verified" ? "ok" : r.verification_status === "misconfigured" ? "bad" : ""}`}>{r.verification_status}</span> },
-        { key: "s", label: "HTTPS", render: (r) => <span className={`mg-badge ${r.ssl_status === "issued" ? "ok" : ""}`}>{r.ssl_status}</span> },
-        { key: "d", label: "DNS hosted at", advanced: true, render: (r) => r.dns_provider ?? "—" },
-        { key: "c", label: "Checked", advanced: true, render: (r) => formatDate(r.last_checked_at) },
-      ]}
-      emptyTitle="No domains connected yet"
-      emptyBody={
-        project.primary_domain
-          ? `${project.primary_domain} will be connected during setup.`
-          : "Your website will start on a free .vercel.app address. Add your own domain any time."
-      }
-      aside={
-        <>
-          <section className="mg-panel mg-panel-pad">
-            <span className="mg-badge info plain">{DOMAIN_WORKFLOW_COPY[workflow].label}</span>
-            <p className="mg-muted" style={{ fontSize: 14, marginTop: 8 }}>
-              {DOMAIN_WORKFLOW_COPY[workflow].plain}
-            </p>
-            {pair?.redirectFrom && (
-              <p className="mg-faint" style={{ marginTop: 8 }}>
-                Planned: <strong>{pair.canonical}</strong> as the main address, with {pair.redirectFrom} redirecting to it.
-              </p>
-            )}
-          </section>
-          <StageNote stage="Domains: Stage 7">
-            Before changing anything on an existing domain, Magic copies all its current records (especially email),
-            shows you any conflicts, and asks for your approval. Moving to Vercel nameservers is always optional.
-          </StageNote>
-        </>
-      }
-    />
+    <div className="mg-grid-2">
+      <div className="mg-stack">
+        <section className="mg-panel mg-panel-pad">
+          <h2 style={{ marginTop: 0 }}>Domains and redirects</h2>
+          <p className="mg-muted" style={{ fontSize: 14, margin: 0 }}>
+            Your website&apos;s addresses. Vercel looks after your domain, its HTTPS certificate and the www redirect.
+            {project.live_url ? (
+              <>
+                {" "}Right now it&apos;s live at <a href={project.live_url} target="_blank" rel="noreferrer">{project.live_url.replace(/^https:\/\//, "")}</a>.
+              </>
+            ) : null}
+          </p>
+        </section>
+        <DomainsPanel
+          projectId={project.id}
+          initial={overview}
+          canWrite={ctx.canWrite}
+          vercelConnected={connections.some((c) => c.status === "connected")}
+          pendingPurchase={purchase ? { id: purchase.id, summary: purchase.summary } : null}
+        />
+      </div>
+      <div className="mg-stack">
+        <section className="mg-panel mg-panel-pad">
+          <span className="mg-badge info plain">{DOMAIN_WORKFLOW_COPY[workflow].label}</span>
+          <p className="mg-muted" style={{ fontSize: 14, marginTop: 8 }}>
+            {DOMAIN_WORKFLOW_COPY[workflow].plain}
+          </p>
+        </section>
+        <section className="mg-panel mg-panel-pad">
+          <h3 style={{ marginTop: 0 }}>What Magic will and won&apos;t do</h3>
+          <ul className="mg-muted" style={{ fontSize: 14, paddingLeft: 18, margin: 0 }}>
+            <li>Adds your domain to the website on Vercel and shows the exact records it needs.</li>
+            <li>If your domain already uses Vercel&apos;s DNS, adds a missing record itself, but never replaces one that&apos;s already there.</li>
+            <li>Never touches email (MX) or other existing records.</li>
+            <li>Buying a domain always needs your approval first, with the exact price.</li>
+          </ul>
+        </section>
+        <StageNote stage="Coming later">
+          Moving a domain&apos;s nameservers to Vercel (with a full copy of your current records first) and changing existing records with your approval
+          come in a later stage. Email sending (Resend) comes next.
+        </StageNote>
+      </div>
+    </div>
   );
 }

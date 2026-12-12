@@ -65,14 +65,14 @@ export const MAGIC_TOOLS: readonly MagicToolInfo[] = [
   // Domains — "Magic Domain" (Vercel-first)
   t("magic_detect_dns_provider", "Domains", 2, "read", "Find out where a domain's DNS is hosted today."),
   t("magic_check_domain_availability", "Domains", 7, "read", "Check whether a domain can be registered through Vercel, and its price."),
-  t("magic_connect_domain", "Domains", 7, "sensitive", "Connect a domain to the website on Vercel (plan + approval)."),
+  t("magic_connect_domain", "Domains", 7, "write", "Connect a domain the user owns to the website on Vercel and show the exact DNS records to add."),
   t("magic_check_dns", "Domains", 7, "read", "Check DNS records, propagation and the SSL certificate."),
-  t("magic_plan_nameserver_migration", "Domains", 7, "read", "Snapshot existing DNS records and plan an optional move to Vercel nameservers."),
-  t("magic_configure_redirects", "Domains", 7, "sensitive", "Set www ↔ apex and other redirects."),
+  t("magic_plan_nameserver_migration", "Domains", 8, "read", "Snapshot existing DNS records and plan an optional move to Vercel nameservers."),
+  t("magic_configure_redirects", "Domains", 8, "sensitive", "Set www ↔ apex and other redirects."),
   // Email — "Magic Email"
-  t("magic_configure_email", "Email", 7, "sensitive", "Register the sending domain with Resend and add its DNS records."),
-  t("magic_verify_email_domain", "Email", 7, "read", "Check SPF, DKIM and DMARC."),
-  t("magic_send_test_email", "Email", 7, "write", "Send a test email to the account owner."),
+  t("magic_configure_email", "Email", 7.5, "sensitive", "Register the sending domain with Resend and add its DNS records."),
+  t("magic_verify_email_domain", "Email", 7.5, "read", "Check SPF, DKIM and DMARC."),
+  t("magic_send_test_email", "Email", 7.5, "write", "Send a test email to the account owner."),
   // Maintenance — "Magic Check/Fix/Backup/Restore/Secure/Costs/Explain"
   t("magic_health_check", "Maintenance", 8, "read", "Run a health check across every connected service."),
   t("magic_diagnose", "Maintenance", 8, "read", "Diagnose a reported problem."),
@@ -108,4 +108,9 @@ export function toolsAvailableAtStage(stage: number): MagicToolInfo[] {
 }
 
 /** Current build stage of the MCP server. Bumped as stages ship. */
-export const MAGIC_MCP_LIVE_STAGE = 6;
+export const MAGIC_MCP_LIVE_STAGE = 7;
+
+/** Display a stage number: 7.5 is "7b" (email, after domains). */
+export function stageLabel(stage: number): string {
+  return Number.isInteger(stage) ? String(stage) : `${Math.floor(stage)}b`;
+}

@@ -51,6 +51,15 @@ import {
   type TableInfo,
 } from "@/lib/magic/server/supabase";
 import { rejectApproval } from "@/lib/magic/server/approvals";
+import {
+  checkDomainAvailability,
+  checkDomains,
+  connectDomain,
+  removeDomain,
+  requestDomainPurchase,
+  type Availability,
+  type DomainsOverview,
+} from "@/lib/magic/server/domains";
 import { approveAndRun } from "@/lib/magic/server/approval-run";
 import { cancelSetup, getSetupStatus, nudgeSetup, resumeSetup, runDueJobs, startSetup, type SetupView } from "@/lib/magic/workflow/engine";
 import { detectDnsProvider, type DnsDetection } from "@/lib/magic/dns/detect";
@@ -568,4 +577,66 @@ export async function cancelSetupAction(workflowId: string): Promise<Result<Setu
 export async function setupStatusAction(projectId: string): Promise<Result<SetupView | null>> {
   if (!isUuid(projectId)) return { ok: false, error: "Website not found." };
   return withActor((actor) => getSetupStatus(actor, projectId));
+}
+
+// ── Stage 7a: domains ──────────────────────────────────────────────────────
+
+const domainInput = z.string().trim().min(3).max(300);
+
+export async function connectDomainAction(projectId: string, domain: string, prefer: "apex" | "www" = "apex"): Promise<Result<DomainsOverview>> {
+  if (!isUuid(projectId) || !domainInput.safeParse(domain).success) return { ok: false, error: "Enter a domain name, e.g. mybakery.com" };
+  return withActor(async (actor, ctx) => {
+    if (!(await checkRateLimits([{ key: `magic-domain-connect:${ctx.accountId}`, limit: 20, windowSeconds: 3600 }]))) {
+      throw new MagicError("limit_reached", "Too many domain changes in the last hour. Please wait a little.");
+    }
+    const ov = await connectDomain(actor, projectId, domain, { prefer: prefer === "www" ? "www" : "apex" });
+    kickAfter(ctx.accountId, projectId);
+    revalidatePath(`/magic/projects/${projectId}`, "layout");
+    return ov;
+  });
+}
+
+export async function checkDomainsAction(projectId: string): Promise<Result<DomainsOverview>> {
+  if (!isUuid(projectId)) return { ok: false, error: "Website not found." };
+  return withActor(async (actor, ctx) => {
+    if (!(await checkRateLimits([{ key: `magic-domain-check:${ctx.user.id}`, limit: 40, windowSeconds: 600 }]))) {
+      throw new MagicError("limit_reached", "Please wait a minute before checking again.");
+    }
+    const ov = await checkDomains(actor, projectId);
+    if (ov.allLive) kickAfter(ctx.accountId, projectId);
+    revalidatePath(`/magic/projects/${projectId}`, "layout");
+    return ov;
+  });
+}
+
+export async function removeDomainAction(projectId: string, hostname: string): Promise<Result<DomainsOverview>> {
+  if (!isUuid(projectId) || !domainInput.safeParse(hostname).success) return { ok: false, error: "Address not found." };
+  return withActor(async (actor) => {
+    const ov = await removeDomain(actor, projectId, hostname);
+    revalidatePath(`/magic/projects/${projectId}`, "layout");
+    return ov;
+  });
+}
+
+export async function domainAvailabilityAction(domain: string): Promise<Result<Availability>> {
+  if (!domainInput.safeParse(domain).success) return { ok: false, error: "Enter a domain name, e.g. mybakery.com" };
+  return withActor(async (actor, ctx) => {
+    if (!(await checkRateLimits([{ key: `magic-domain-search:${ctx.user.id}`, limit: 30, windowSeconds: 600 }]))) {
+      throw new MagicError("limit_reached", "Please wait a minute before searching again.");
+    }
+    return checkDomainAvailability(actor, domain);
+  });
+}
+
+/** Ask to buy a domain: creates an approval request (nothing is bought yet) and returns where to review it. */
+export async function requestDomainPurchaseAction(projectId: string, input: { domain: string; autoRenew: boolean; contact: Record<string, string> }): Promise<Result<{ approvalId: string }>> {
+  if (!isUuid(projectId) || typeof input !== "object" || !input || !domainInput.safeParse(input.domain).success) return { ok: false, error: "Enter a domain name." };
+  return withActor(async (actor, ctx) => {
+    if (!(await checkRateLimits([{ key: `magic-domain-buy-request:${ctx.accountId}`, limit: 10, windowSeconds: 3600 }]))) {
+      throw new MagicError("limit_reached", "Too many purchase requests in the last hour. Please wait a little.");
+    }
+    const { approval } = await requestDomainPurchase(actor, projectId, { domain: input.domain, autoRenew: input.autoRenew !== false, contact: input.contact });
+    revalidatePath("/magic", "layout");
+    return { approvalId: approval.id };
+  });
 }

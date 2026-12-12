@@ -49,6 +49,7 @@ export default async function ApprovalPage({ params }: { params: Promise<{ id: s
 
       {a.action === "supabase.create_database" && <CreateDatabase plan={plan} />}
       {a.action === "supabase.apply_migration" && <Migration plan={plan} />}
+      {a.action === "vercel.buy_domain" && <BuyDomain plan={plan} />}
 
       <section className="mg-panel">
         <div className="mg-panel-pad mg-stack">
@@ -62,8 +63,14 @@ export default async function ApprovalPage({ params }: { params: Promise<{ id: s
                   id={a.id}
                   fingerprint={String(plan.fingerprint ?? "")}
                   projectId={a.project_id}
-                  approveLabel={a.action === "supabase.create_database" ? "Approve and create the database" : "Approve and apply the change"}
-                  danger={a.action === "supabase.apply_migration" && Boolean((plan.review as SqlReview | undefined)?.destructive)}
+                  approveLabel={
+                    a.action === "supabase.create_database"
+                      ? "Approve and create the database"
+                      : a.action === "vercel.buy_domain"
+                        ? `Approve and buy for $${Number(plan.expected_price ?? 0).toFixed(2)}`
+                        : "Approve and apply the change"
+                  }
+                  danger={(a.action === "supabase.apply_migration" && Boolean((plan.review as SqlReview | undefined)?.destructive)) || a.action === "vercel.buy_domain"}
                 />
               </>
             ) : (
@@ -75,8 +82,8 @@ export default async function ApprovalPage({ params }: { params: Promise<{ id: s
               {a.decided_at && <span className="mg-faint">Decided {formatDate(a.decided_at)}</span>}
               {a.error && <p style={{ color: "var(--red)", margin: 0 }}>It didn&apos;t complete: {a.error}</p>}
               {project && (
-                <a href={`/magic/projects/${project.id}/database`} className="mg-btn mg-btn-sm" style={{ alignSelf: "flex-start" }}>
-                  Go to the database
+                <a href={`/magic/projects/${project.id}/${a.action === "vercel.buy_domain" ? "domains" : "database"}`} className="mg-btn mg-btn-sm" style={{ alignSelf: "flex-start" }}>
+                  {a.action === "vercel.buy_domain" ? "Go to domains" : "Go to the database"}
                 </a>
               )}
             </>
@@ -165,6 +172,64 @@ function Migration({ plan }: { plan: Record<string, unknown> }) {
         <pre className="mg-panel-pad" style={{ whiteSpace: "pre-wrap", fontSize: 12, margin: 0, overflowX: "auto" }}>
           {String(plan.sql ?? "")}
         </pre>
+      </section>
+    </>
+  );
+}
+
+function BuyDomain({ plan }: { plan: Record<string, unknown> }) {
+  const steps = Array.isArray(plan.steps) ? (plan.steps as string[]) : [];
+  const c = (plan.contact ?? {}) as Record<string, string | boolean | null | undefined>;
+  const price = Number(plan.expected_price ?? 0);
+  const renewal = plan.renewal_price ? Number(plan.renewal_price) : null;
+  const scrubbed = c.removed === true;
+  return (
+    <>
+      <section className="mg-panel">
+        <div className="mg-panel-head">
+          <h2>Cost</h2>
+          <span className="mg-badge warn">Charges your Vercel account</span>
+        </div>
+        <div className="mg-panel-pad mg-stack">
+          <p style={{ margin: 0, fontSize: 18 }}>
+            <strong>{String(plan.domain ?? "")}</strong>: <strong>${price.toFixed(2)}</strong> for 1 year
+          </p>
+          <p className="mg-muted" style={{ margin: 0 }}>
+            {plan.auto_renew !== false
+              ? `Renews automatically${renewal ? ` at about $${renewal.toFixed(2)}/year` : ""}. You can turn renewal off in Vercel → Domains.`
+              : "Won't renew automatically."}{" "}
+            Paid with the payment method on your Vercel account. If Vercel&apos;s price has changed when you approve, nothing is bought.
+          </p>
+        </div>
+      </section>
+      <section className="mg-panel">
+        <div className="mg-panel-head">
+          <h2>What Magic will do</h2>
+        </div>
+        <ol className="mg-panel-pad" style={{ margin: 0, paddingLeft: 36 }}>
+          {steps.map((s, i) => (
+            <li key={i}>{s}</li>
+          ))}
+        </ol>
+      </section>
+      <section className="mg-panel">
+        <div className="mg-panel-head">
+          <h2>Registered to</h2>
+        </div>
+        <div className="mg-panel-pad mg-faint" style={{ fontSize: 14 }}>
+          {scrubbed ? (
+            <p style={{ margin: 0 }}>
+              {String(c.firstName ?? "")} {String(c.lastName ?? "")} ({String(c.country ?? "")}). The full contact details were sent to the registry and removed from Magic.
+            </p>
+          ) : (
+            <p style={{ margin: 0 }}>
+              {String(c.firstName ?? "")} {String(c.lastName ?? "")}
+              {c.companyName ? `, ${String(c.companyName)}` : ""} · {String(c.email ?? "")} · {String(c.phone ?? "")}
+              <br />
+              {[c.address1, c.address2, c.city, c.state, c.zip, c.country].filter(Boolean).map(String).join(", ")}
+            </p>
+          )}
+        </div>
       </section>
     </>
   );
