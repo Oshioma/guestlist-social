@@ -10,6 +10,8 @@ import {
   ASPECTS,
   DERIVED_BUCKET,
   GRADES,
+  MUSIC_BUCKET,
+  MUSIC_EXTENSIONS,
   ORIGINALS_BUCKET,
   RETENTION_DAYS,
   TEXT_STYLES,
@@ -970,5 +972,200 @@ export async function aiEditReel(input: z.input<typeof AiEditInput>): Promise<Re
   if (error) return { ok: false, error: error.message };
   await pokeVideoWorker();
   revalidatePath(`/video/projects/${reel.project_id}/reels/${reelId}`);
+  return { ok: true };
+}
+
+// ── Music ──────────────────────────────────────────────────────────────────
+
+const MusicInput = z.object({
+  clientId: z.number().int().positive().nullable(), // null = house library
+  storagePath: z.string().min(3).max(300),
+  filename: z.string().min(1).max(300),
+  sizeBytes: z.number().int().positive(),
+  mimeType: z.string().max(100).nullable(),
+  title: z.string().trim().min(1, "Give the track a title").max(120),
+  artist: z.string().trim().max(120).default(""),
+  mood: z.array(z.string().trim().min(1).max(30)).max(8).default([]),
+  rightsNote: z
+    .string()
+    .trim()
+    .min(3, "Say where the licence comes from, e.g. 'Epidemic Sound subscription'")
+    .max(300),
+});
+
+// Called after the browser uploads the file straight to Storage. Inserting
+// the row queues the worker to read its tempo and beats.
+export async function registerMusicTrack(input: z.input<typeof MusicInput>): Promise<Result<{ id: string }>> {
+  const access = await staff();
+  const parsed = MusicInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the form" };
+  const m = parsed.data;
+  const ext = m.filename.split(".").pop()?.toLowerCase() ?? "";
+  if (!(MUSIC_EXTENSIONS as readonly string[]).includes(ext)) {
+    return { ok: false, error: "Use an MP3, WAV, M4A, AAC, FLAC or OGG file" };
+  }
+  const folder = m.clientId == null ? "house" : String(m.clientId);
+  if (!m.storagePath.startsWith(`${folder}/`)) return { ok: false, error: "Upload path doesn't match" };
+  const supabase = await createClient();
+  if (m.clientId != null) {
+    const { data: c } = await supabase.from("clients").select("id").eq("id", m.clientId).maybeSingle();
+    if (!c) return { ok: false, error: "Client not found" };
+  }
+  const { data, error } = await supabase
+    .from("video_music_tracks")
+    .insert({
+      client_id: m.clientId,
+      title: m.title,
+      artist: m.artist,
+      mood: m.mood,
+      rights_note: m.rightsNote,
+      storage_path: m.storagePath,
+      mime_type: m.mimeType,
+      size_bytes: m.sizeBytes,
+      uploaded_by: access.userId,
+    })
+    .select("id")
+    .single();
+  if (error || !data) return { ok: false, error: error?.message ?? "Could not save the track" };
+  await pokeVideoWorker();
+  revalidatePath("/video/music");
+  return { ok: true, id: data.id as string };
+}
+
+export async function setMusicTrackActive(id: string, active: boolean): Promise<Result> {
+  await staff();
+  const supabase = await createClient();
+  const { error } = await supabase.from("video_music_tracks").update({ active }).eq("id", id);
+  if (error) return { ok: false, error: error.message };
+  revalidatePath("/video/music");
+  return { ok: true };
+}
+
+export async function retryMusicTrack(id: string): Promise<Result> {
+  await staff();
+  const supabase = await createClient();
+  const { error } = await supabase
+    .from("video_music_tracks")
+    .update({ status: "uploaded", error: null })
+    .eq("id", id)
+    .eq("status", "failed");
+  if (error) return { ok: false, error: error.message };
+  await pokeVideoWorker();
+  revalidatePath("/video/music");
+  return { ok: true };
+}
+
+// Deletes the file too. Projects using it fall back to no music (FK set null);
+// reels that chose it by hand simply render without it.
+export async function deleteMusicTrack(id: string): Promise<Result> {
+  await staff();
+  const supabase = await createClient();
+  const { data: t } = await supabase.from("video_music_tracks").select("id, storage_path").eq("id", id).maybeSingle();
+  if (!t) return { ok: true };
+  const { error } = await supabase.from("video_music_tracks").delete().eq("id", id);
+  if (error) return { ok: false, error: error.message };
+  await supabase.storage.from(MUSIC_BUCKET).remove([t.storage_path as string]);
+  revalidatePath("/video/music");
+  return { ok: true };
+}
+
+async function trackAllowed(trackId: string, clientId: number): Promise<boolean> {
+  const supabase = await createClient();
+  const { data } = await supabase
+    .from("video_music_tracks")
+    .select("id, client_id")
+    .eq("id", trackId)
+    .maybeSingle();
+  return Boolean(data && (data.client_id == null || Number(data.client_id) === clientId));
+}
+
+const ProjectMusicInput = z.object({
+  projectId: z.string().uuid(),
+  trackId: z.string().uuid().nullable(),
+  beatSync: z.boolean(),
+  volume: z.number().min(0).max(1.5),
+});
+
+// The project's music. Reels that follow the project are marked to be made
+// again; reels with their own music choice are left alone.
+export async function saveProjectMusic(input: z.input<typeof ProjectMusicInput>): Promise<Result> {
+  await staff();
+  const parsed = ProjectMusicInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Check the music settings" };
+  const { projectId, trackId, beatSync, volume } = parsed.data;
+  const supabase = await createClient();
+  const { data: p } = await supabase
+    .from("video_projects")
+    .select("id, client_id, music_track_id, beat_sync, music_volume")
+    .eq("id", projectId)
+    .maybeSingle();
+  if (!p) return { ok: false, error: "Project not found" };
+  if (trackId && !(await trackAllowed(trackId, Number(p.client_id)))) {
+    return { ok: false, error: "That track isn't available for this client" };
+  }
+  const same =
+    (p.music_track_id ?? null) === trackId && Boolean(p.beat_sync) === beatSync && Number(p.music_volume) === volume;
+  if (same) return { ok: true };
+  const { error } = await supabase
+    .from("video_projects")
+    .update({ music_track_id: trackId, beat_sync: beatSync, music_volume: volume })
+    .eq("id", projectId);
+  if (error) return { ok: false, error: error.message };
+
+  const { data: reels } = await supabase
+    .from("video_reels")
+    .select("id, settings, rendered_version, status")
+    .eq("project_id", projectId);
+  for (const r of reels ?? []) {
+    const own = ((r.settings ?? {}) as { music?: { track_id?: unknown } }).music;
+    const follows = !own || !("track_id" in own);
+    // Only reels that were made (or are being planned) need remaking.
+    if (follows && r.rendered_version != null && r.status !== "queued" && r.status !== "rendering") {
+      await reelChanged(r.id as string, projectId);
+    }
+  }
+  await logFeedback({ project_id: projectId, action: "music_changed", detail: { track_id: trackId, beat_sync: beatSync } });
+  revalidatePath(`/video/projects/${projectId}`);
+  return { ok: true };
+}
+
+const ReelMusicInput = z.object({
+  reelId: z.string().uuid(),
+  mode: z.enum(["project", "none", "track"]),
+  trackId: z.string().uuid().nullable(),
+  beatSync: z.boolean().nullable(), // null = as project
+});
+
+export async function saveReelMusic(input: z.input<typeof ReelMusicInput>): Promise<Result> {
+  await staff();
+  const parsed = ReelMusicInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Check the music settings" };
+  const { reelId, mode, trackId, beatSync } = parsed.data;
+  const supabase = await createClient();
+  const { data: reel } = await supabase
+    .from("video_reels")
+    .select("id, project_id, status, settings, video_projects!inner(client_id)")
+    .eq("id", reelId)
+    .maybeSingle();
+  if (!reel) return { ok: false, error: "Reel not found" };
+  if (reel.status === "queued" || reel.status === "rendering") {
+    return { ok: false, error: "Wait for this reel to finish being made, then change the music." };
+  }
+  const clientId = Number((reel.video_projects as unknown as { client_id: number }).client_id);
+  if (mode === "track" && (!trackId || !(await trackAllowed(trackId, clientId)))) {
+    return { ok: false, error: "That track isn't available for this client" };
+  }
+  const before = (reel.settings ?? {}) as Record<string, unknown>;
+  const music: Record<string, unknown> = {};
+  if (mode === "none") music.track_id = null;
+  if (mode === "track") music.track_id = trackId;
+  if (beatSync != null) music.beat_sync = beatSync;
+  if (JSON.stringify(before.music ?? {}) === JSON.stringify(music)) return { ok: true };
+  const settings = { ...before, music };
+  if (Object.keys(music).length === 0) delete (settings as Record<string, unknown>).music;
+  const { error } = await supabase.from("video_reels").update({ settings }).eq("id", reelId);
+  if (error) return { ok: false, error: error.message };
+  await logFeedback({ project_id: reel.project_id, reel_id: reelId, action: "music_changed", detail: music });
+  await reelChanged(reelId, reel.project_id);
   return { ok: true };
 }

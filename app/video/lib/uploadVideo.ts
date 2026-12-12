@@ -3,6 +3,9 @@
 import * as tus from "tus-js-client";
 import { createClient } from "@/lib/supabase/client";
 import {
+  MUSIC_BUCKET,
+  MUSIC_EXTENSIONS,
+  MUSIC_MAX_BYTES,
   ORIGINALS_BUCKET,
   VIDEO_EXTENSIONS,
   VIDEO_MAX_BYTES,
@@ -40,6 +43,53 @@ export function startVideoUpload(
   projectId: string,
   onProgress: (percent: number) => void
 ): UploadHandle {
+  const ext = videoExtension(file);
+  const mimeType = file.type || VIDEO_MIME_BY_EXT[ext] || "video/mp4";
+  return startTusUpload(file, ORIGINALS_BUCKET, `${clientId}/${projectId}/${newId()}.${ext}`, mimeType, onProgress);
+}
+
+// ── Music ───────────────────────────────────────────────────────────────────
+
+const AUDIO_MIME_BY_EXT: Record<string, string> = {
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  flac: "audio/flac",
+  ogg: "audio/ogg",
+};
+
+/** Returns an error message, or null when the file can be uploaded. */
+export function validateMusicFile(file: File): string | null {
+  const ext = videoExtension(file);
+  if (!(MUSIC_EXTENSIONS as readonly string[]).includes(ext)) return "Use an MP3, WAV, M4A, AAC, FLAC or OGG file";
+  if (file.size <= 0) return "This file is empty";
+  if (file.size > MUSIC_MAX_BYTES) return `Too large — the limit is ${formatBytes(MUSIC_MAX_BYTES)}`;
+  return null;
+}
+
+/** folder: "house" for the shared library, or the client id. */
+export function startMusicUpload(file: File, folder: string, onProgress: (percent: number) => void): UploadHandle {
+  const ext = videoExtension(file);
+  const mimeType = AUDIO_MIME_BY_EXT[ext] || file.type || "audio/mpeg";
+  return startTusUpload(file, MUSIC_BUCKET, `${folder}/${newId()}.${ext}`, mimeType, onProgress);
+}
+
+// ── Shared ──────────────────────────────────────────────────────────────────
+
+function newId(): string {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function startTusUpload(
+  file: File,
+  bucketName: string,
+  storagePath: string,
+  mimeType: string,
+  onProgress: (percent: number) => void
+): UploadHandle {
   let upload: tus.Upload | null = null;
   let aborted = false;
 
@@ -50,14 +100,6 @@ export function startVideoUpload(
     } = await supabase.auth.getSession();
     if (!session) throw new Error("You've been signed out — sign in and try again");
 
-    const ext = videoExtension(file);
-    const mimeType = file.type || VIDEO_MIME_BY_EXT[ext] || "video/mp4";
-    const id =
-      typeof crypto !== "undefined" && "randomUUID" in crypto
-        ? crypto.randomUUID()
-        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const storagePath = `${clientId}/${projectId}/${id}.${ext}`;
-
     await new Promise<void>((resolve, reject) => {
       upload = new tus.Upload(file, {
         endpoint: `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/upload/resumable`,
@@ -66,7 +108,7 @@ export function startVideoUpload(
         uploadDataDuringCreation: true,
         removeFingerprintOnSuccess: true,
         metadata: {
-          bucketName: ORIGINALS_BUCKET,
+          bucketName,
           objectName: storagePath,
           contentType: mimeType,
           cacheControl: "3600",
@@ -101,7 +143,7 @@ export function friendlyUploadError(err: unknown): string {
   if (/413|payload too large|maximum allowed size/i.test(msg)) {
     return "Storage rejected the file size — the project's upload limit needs raising";
   }
-  if (/mime|415/i.test(msg)) return "This video type isn't accepted";
+  if (/mime|415/i.test(msg)) return "This file type isn't accepted";
   if (/401|403|row-level security/i.test(msg)) return "Not allowed to upload — try signing in again";
   if (/network|failed to fetch/i.test(msg)) return "Connection lost — try again";
   return "Upload failed — try again";

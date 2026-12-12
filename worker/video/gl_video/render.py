@@ -32,6 +32,7 @@ import numpy as np
 from . import look as looks
 from .look import Look
 from .media import MediaError, _ffmpeg_has_filter, _tonemap_chain
+from .music import MusicBed, mix_graph
 
 SIZES = {"9:16": (1080, 1920), "1:1": (1080, 1080), "16:9": (1920, 1080)}
 FPS = 30
@@ -364,8 +365,9 @@ def _join(parts: list[str], durations: list[float], look: Look, t: float, out_pa
 
 def render_reel(shots: list[Shot], aspect: str, out_path: str,
                 on_progress: Callable[[float, str], None] | None = None,
-                look: Look | None = None) -> float:
-    """Render all shots and join them. Returns the duration in seconds."""
+                look: Look | None = None, music: MusicBed | None = None) -> float:
+    """Render all shots and join them, optionally over music. Returns the
+    duration in seconds."""
     if not shots:
         raise MediaError("This reel has no shots. Add some to the plan first.")
     if aspect not in SIZES:
@@ -401,9 +403,16 @@ def render_reel(shots: list[Shot], aspect: str, out_path: str,
             on_progress((steps - 1) / steps, "Joining shots and levelling sound")
         joined = os.path.join(workdir, "joined.mp4")
         _join(parts, durations, look, t, joined, workdir)
-        _run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", joined, "-c:v", "copy",
-              "-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "192k", "-ar", str(AUDIO_RATE),
-              "-movflags", "+faststart", out_path], "Levelling sound")
+        if music:
+            dur = _duration(joined)
+            _run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", joined, "-stream_loop", "-1", "-i", music.src,
+                  "-filter_complex", mix_graph(music, dur), "-map", "0:v", "-map", "[aout]", "-c:v", "copy",
+                  "-c:a", "aac", "-b:a", "192k", "-ar", str(AUDIO_RATE), "-t", f"{dur:.3f}",
+                  "-movflags", "+faststart", out_path], "Adding the music")
+        else:
+            _run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", joined, "-c:v", "copy",
+                  "-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "192k", "-ar", str(AUDIO_RATE),
+                  "-movflags", "+faststart", out_path], "Levelling sound")
         return _duration(out_path)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)

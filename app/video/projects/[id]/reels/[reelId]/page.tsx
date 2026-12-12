@@ -7,6 +7,7 @@ import {
   listProjectReels,
   listProjectSegments,
   listStylePresets,
+  listMusicTracks,
 } from "@/lib/video/server";
 import { friendlyJobError } from "@/lib/video/types";
 import AutoRefresh from "../../../../_components/AutoRefresh";
@@ -19,12 +20,21 @@ export default async function ReelEditorPage({ params }: { params: Promise<{ id:
   const project = await getProject(id);
   if (!project) notFound();
 
-  const [assets, jobs, failedJobs, presets] = await Promise.all([
+  const [assets, jobs, failedJobs, presets, tracks] = await Promise.all([
     listProjectAssets(project.id),
     listActiveJobs(project.id),
     listFailedJobs(project.id),
     listStylePresets(true),
+    listMusicTracks(project.client_id),
   ]);
+  const projectTrack = tracks.find((t) => t.id === project.music_track_id) ?? null;
+  const music = {
+    tracks: tracks
+      .filter((t) => t.status !== "failed")
+      .map((t) => ({ id: t.id, title: t.title, bpm: t.bpm, ready: t.status === "ready" })),
+    projectTitle: projectTrack?.title ?? null,
+    projectBeatSync: project.beat_sync ?? true,
+  };
   const preset = presets.find((p) => p.id === project.style_preset_id) ?? null;
   const styleLook = {
     name: preset?.name ?? "Let AI choose",
@@ -73,6 +83,7 @@ export default async function ReelEditorPage({ params }: { params: Promise<{ id:
         reelIndex={reelIndex}
         alternatives={alternatives}
         styleLook={styleLook}
+        music={music}
         renderJob={renderJob}
         editJob={editJob}
         editError={editFailed ? friendlyJobError(editFailed.error ?? "unknown error") : null}
