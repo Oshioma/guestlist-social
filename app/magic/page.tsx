@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { LandingNav } from "./_components/LandingNav";
-import { ConnectionDiagram } from "./_components/ConnectionDiagram";
+import { LaunchPreview } from "./_components/LaunchPreview";
 import { ChatDemo } from "./_components/ChatDemo";
 import { ProviderGlyph, Brand } from "./_components/Brand";
 import { MAGIC_PROVIDERS } from "@/lib/magic/config/providers";
@@ -97,30 +97,39 @@ export default async function MagicLanding() {
       <LandingNav signedIn={!!user} />
 
       <main>
-        <section className="mg-container mg-hero">
-          <div>
-            <span className="mg-eyebrow">Works inside Claude · Early access</span>
-            <h1>
-              From idea to live website. <em>Just say Magic.</em>
-            </h1>
-            <p className="lede">
-              Connect Magic to Claude and let us handle GitHub, hosting, databases, domains, emails and everything else
-              you need to start building.
-            </p>
-            <div className="ctas">
-              <Link href="/magic/start" className="mg-btn mg-btn-primary mg-btn-lg">
-                Get started free
-              </Link>
-              <a href="#how" className="mg-btn mg-btn-lg">
-                See how it works
-              </a>
+        <div className="mg-hero-stage">
+          <section className="mg-container mg-hero">
+            <div className="mg-hero-copy">
+              <span className="mg-eyebrow"><span aria-hidden="true">✧</span> From idea to live website, without the technical headache</span>
+              <h1>Get your website <br />set up — <em>the right way.</em></h1>
+              <p className="lede">
+                Connect Claude to the tools you need, set up your infrastructure, and launch a live website — without
+                the technical headaches.
+              </p>
+              <div className="mg-hero-providers" aria-label="Works with GitHub, Vercel, Supabase and Resend">
+                {MAGIC_PROVIDERS.filter((p) => ["github", "vercel", "supabase", "resend"].includes(p.id)).map((p) => (
+                  <div key={p.id} className="mg-hero-provider">
+                    <ProviderGlyph id={p.id} size={36} />
+                    <div><strong>{p.name}</strong><span>{p.plainEnglish}</span></div>
+                  </div>
+                ))}
+              </div>
+              <div className="ctas">
+                <Link href="/magic/start" className="mg-btn mg-btn-primary mg-btn-lg">
+                  Run Magic now <span aria-hidden="true">✦</span>
+                </Link>
+                <a href="#how" className="mg-btn mg-btn-lg"><span aria-hidden="true">▶</span> See how it works</a>
+              </div>
+              <div className="mg-hero-trust">
+                <span>✓ Your own accounts</span><span>✓ You own the code</span>
+                <span>✓ No coding experience needed</span><span>✓ Start free</span>
+              </div>
             </div>
-            <p className="fine">You bring the idea. We connect the dots. Everything is created in your own accounts.</p>
-          </div>
-          <ConnectionDiagram />
-        </section>
+            <LaunchPreview />
+          </section>
+        </div>
 
-        <section id="how" className="mg-section">
+        <section id="how" className="mg-section mg-how-section">
           <div className="mg-container mg-grid-2" style={{ gridTemplateColumns: "minmax(0,1fr) minmax(0,1.1fr)", gap: 48 }}>
             <div>
               <div className="mg-section-head">
@@ -159,7 +168,7 @@ export default async function MagicLanding() {
           </div>
         </section>
 
-        <section className="mg-section">
+        <section id="platforms" className="mg-section">
           <div className="mg-container">
             <div className="mg-section-head">
               <span className="kicker">The platforms</span>
@@ -246,7 +255,7 @@ export default async function MagicLanding() {
         <section className="mg-section">
           <div className="mg-container">
             <div className="mg-section-head">
-              <span className="kicker">What you can say</span>
+              <span id="features" className="kicker">What you can say</span>
               <h2>Natural language in. Real infrastructure out.</h2>
               <p>Say it however you like. Claude understands, and Magic carries it out with checks at every step.</p>
             </div>
