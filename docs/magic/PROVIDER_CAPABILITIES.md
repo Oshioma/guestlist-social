@@ -366,6 +366,16 @@ From `https://openapi.vercel.sh/`. All accept `?teamId=`.
   - Or ship `redirects` in `vercel.json` in the repo, which is the simplest option.
 - **Firewall:** `GET`, `PUT` and `PATCH` on `/v1/security/firewall/config` (with `?projectId=`); `POST /v1/security/firewall/config/{configVersion}/activate`; `/v1/security/firewall/bypass`. Hobby allows 3 custom WAF rules and 10 IP blocks; Pro allows 40 of each. Firewall is **not** in the integration scope list, so **UNVERIFIED** for integration tokens. It is available in the Sign in with Vercel beta permissions.
 
+#### As implemented in Stage 4 (re-checked 2026-12-12)
+- Install redirect (external flow): `code`, `configurationId`, `teamId` (team only), `next`, `state`, `source`. The marketplace flow has **no** `state`, so Magic doesn't bind those installs.
+- Code: exchange once within 30 minutes at `POST /v2/oauth/access_token`; keep `installation_id`/`team_id`, not the token.
+- Short-lived tokens: same endpoint, `grant_type=client_credentials`, `installation_id`, **HTTP Basic** client auth (don't also send the secret in the body). 1 hour, no refresh tokens.
+- Team installs: `teamId` query parameter on every call.
+- Webhooks: `x-vercel-signature` = HMAC-SHA1 of the raw body with the client secret. Envelope `id`, `type`, `createdAt`, `payload`, `region`; ids at `payload.team.id`, `payload.configuration.id`, `payload.project.id`, `payload.deployment.id`.
+- `POST /v11/projects`: `name` required; `framework: "nextjs"`; `gitRepository {type: "github", repo}`; env vars may be passed at creation.
+- `POST /v13/deployments`: `name` required, `project` overrides it; `gitSource {type: "github", repoId, ref}`; `target: "production"` (omitted = preview). `readyState`: QUEUED, INITIALIZING, BLOCKED, BUILDING, READY, ERROR, CANCELED.
+- Not stated in the docs: the error code when the Vercel GitHub app is missing, and whether a Git-linked project create starts a deployment.
+
 #### What needs the Vercel GitHub App
 Source: https://vercel.com/docs/git/vercel-for-github
 - Linking a project to a GitHub repo (`gitRepository` on create, or a git connection), building deployments from `gitSource`, and automatic deploys on push all go through the **Vercel GitHub App**. It must be installed on the repo owner (user or org) with access to the repo. If "Only select repositories" was chosen, new repos must be added.

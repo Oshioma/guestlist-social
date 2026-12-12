@@ -205,6 +205,28 @@ Decisions:
 * **Detach** only changes Magic's record. **Disconnect** revokes Magic's token.
   Neither touches the customer's repositories.
 
+## 7b. Vercel (Stage 4)
+
+* **Identity:** a Vercel Integration installation (`icfg_…`) on the customer's
+  personal account or team, stored as a connection (team id in metadata). One
+  live installation maps to one Magic account (unique index). Tokens are 1-hour
+  `client_credentials` tokens minted per installation and cached encrypted;
+  there are no refresh tokens.
+* **Connect:** `/api/magic/oauth/vercel/start` → `vercel.com/integrations/<slug>/new?state=…`
+  → `/api/magic/oauth/vercel/callback` (state required; code exchanged once).
+* **Hosting** (`lib/magic/server/vercel.ts`): record `creating` → adopt an
+  existing project linked to the same repo or create one (`POST /v11/projects`,
+  `framework: nextjs`, `gitRepository`) → `active` → first production
+  deployment (`POST /v13/deployments`, `gitSource.repoId`) unless one exists.
+  Needs Vercel's own GitHub app on the repo owner (a customer-only step).
+* **Deployments** are mirrored into `magic_deployments` from webhooks and on
+  every read of the hosting/deployments views; the first READY production
+  deployment sets `live_url` (shortest production alias) and domain workflow A.
+* **Settings:** `setProjectEnv` sends values to Vercel only and records names
+  in `magic_environment_variables`.
+* **Disconnect** deletes Magic's token and never uninstalls the integration,
+  because uninstalling could remove integration-owned settings from a live site.
+
 ## 8. Project intelligence
 
 `magic_project_context` (summary, architecture, decisions, known issues,

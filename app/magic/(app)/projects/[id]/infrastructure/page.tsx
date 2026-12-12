@@ -7,6 +7,8 @@ import { formatDate } from "../../../../_components/status";
 import { githubAvailable, getProjectRepository } from "@/lib/magic/server/github";
 import { repositoryName } from "@/lib/magic/templates/starter";
 import { RepositoryPanel, type RepoView } from "./RepositoryPanel";
+import { HostingPanel, type HostingView } from "./HostingPanel";
+import { getProjectHosting, vercelAvailable } from "@/lib/magic/server/vercel";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -22,7 +24,7 @@ export default async function InfrastructurePage({ params }: { params: Promise<{
 
   // GitHub state for the repository panel. Reads go through the RLS-scoped
   // session client except the live repo lookup, which is keyed to actor.accountId.
-  const [{ data: conn }, { data: installs }, liveRepo] = await Promise.all([
+  const [{ data: conn }, { data: installs }, liveRepo, { data: vercelConns }, liveHosting] = await Promise.all([
     ctx.supabase
       .from("magic_provider_connections")
       .select("status")
@@ -38,7 +40,36 @@ export default async function InfrastructurePage({ params }: { params: Promise<{
       .eq("provider", "github")
       .eq("status", "active"),
     getProjectRepository(actor, project.id, { live: true }).catch(() => null),
+    ctx.supabase
+      .from("magic_provider_connections")
+      .select("id, status, external_account_name")
+      .eq("account_id", ctx.accountId)
+      .eq("provider", "vercel")
+      .in("status", ["connected", "expired", "error"]),
+    getProjectHosting(actor, project.id, { live: true }).catch(() => null),
   ]);
+  const vercelAccounts = (vercelConns ?? []).filter((c) => c.status === "connected").map((c) => ({ id: String(c.id), name: String(c.external_account_name ?? "Vercel") }));
+  const hostingState = !vercelAvailable()
+    ? "unavailable"
+    : !liveRepo || liveRepo.status !== "active"
+      ? "needs_repo"
+      : vercelAccounts.length
+        ? "ready"
+        : (vercelConns ?? []).length
+          ? "broken"
+          : "not_connected";
+  const latest = liveHosting?.deployments?.[0];
+  const hosting: HostingView | null = liveHosting
+    ? {
+        name: liveHosting.name,
+        dashboardUrl: liveHosting.dashboardUrl,
+        liveUrl: liveHosting.liveUrl,
+        status: liveHosting.status,
+        accountName: liveHosting.accountName,
+        problem: liveHosting.problem,
+        latest: latest ? { state: latest.state, target: latest.target, commitMessage: latest.commitMessage, createdAt: latest.createdAt } : null,
+      }
+    : null;
   const owners = (installs ?? [])
     .sort((a, b) => (a.target_type === "User" ? -1 : b.target_type === "User" ? 1 : 0))
     .map((i) => String(i.target_login ?? ""))
@@ -90,6 +121,15 @@ export default async function InfrastructurePage({ params }: { params: Promise<{
           hasPlan={!!project.setup_plan}
         />
       </section>
+      <section className="mg-panel mg-panel-pad" aria-labelledby="hosting-h">
+        <h2 id="hosting-h" style={{ fontSize: 16, marginBottom: 4 }}>
+          Hosting (Vercel)
+        </h2>
+        <p className="mg-faint" style={{ marginBottom: 12 }}>
+          Vercel puts your website on the internet, in your own Vercel account.
+        </p>
+        <HostingPanel projectId={project.id} hosting={hosting} state={hostingState} accounts={vercelAccounts} canWrite={ctx.canWrite} />
+      </section>
       <TabSection
         title="Connected infrastructure"
         intro="Everything Magic has created for this website, in your own accounts."
@@ -104,7 +144,7 @@ export default async function InfrastructurePage({ params }: { params: Promise<{
         ]}
         emptyTitle="Nothing created yet"
         emptyBody="Your repository, hosting project and database appear here as Magic creates them."
-        aside={<StageNote stage="Vercel: Stage 4 · Supabase: Stage 5">Each platform is switched on in turn. Magic records every resource the moment it's created, so a retry never makes a duplicate.</StageNote>}
+        aside={<StageNote stage="Supabase: Stage 5 · Resend: Stage 7">Each platform is switched on in turn. Magic records every resource the moment it's created, so a retry never makes a duplicate.</StageNote>}
       />
       <TabSection
         title="Settings and keys"
