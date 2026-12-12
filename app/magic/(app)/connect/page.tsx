@@ -5,7 +5,7 @@ import { allProviderActivations } from "@/lib/magic/providers/registry";
 import { MAGIC_PROVIDERS } from "@/lib/magic/config/providers";
 import { ProviderGlyph } from "../../_components/Brand";
 import { formatDate } from "../../_components/status";
-import { disconnectGithubAction, disconnectSupabaseAction, disconnectVercelAction } from "../../actions";
+import { disconnectGithubAction, disconnectResendAction, disconnectSupabaseAction, disconnectVercelAction } from "../../actions";
 
 const GITHUB_MESSAGES: Record<string, { tone: "ok" | "warn" | "bad"; text: string }> = {
   connected: { tone: "ok", text: "GitHub is connected." },
@@ -43,12 +43,24 @@ const SUPABASE_MESSAGES: Record<string, { tone: "ok" | "warn" | "bad"; text: str
   error: { tone: "bad", text: "Something went wrong connecting Supabase. Please try again." },
 };
 
+const RESEND_MESSAGES: Record<string, { tone: "ok" | "warn" | "bad"; text: string }> = {
+  connected: { tone: "ok", text: "Resend is connected. Magic can now set up email sending for your websites." },
+  disconnected: { tone: "ok", text: "Resend is disconnected from Magic. Your websites keep sending email with their own keys." },
+  denied: { tone: "warn", text: "You cancelled on Resend, so nothing was connected." },
+  expired: { tone: "warn", text: "That Resend link had expired. Please press Connect again." },
+  scope: { tone: "warn", text: "Magic needs full access to your Resend team to add domains and create sending keys. Please connect again and allow it." },
+  forbidden: { tone: "warn", text: "Only workspace owners and admins can connect accounts." },
+  unavailable: { tone: "warn", text: "Resend can only be connected from Magic's secure (https) address." },
+  slow_down: { tone: "warn", text: "Too many attempts. Please wait a few minutes." },
+  error: { tone: "bad", text: "Something went wrong connecting Resend. Please try again." },
+};
+
 type Installation = { external_id: string; target_type: string | null; target_login: string | null; repository_selection: string | null; status: string };
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Connections" };
 
-export default async function ConnectPage({ searchParams }: { searchParams: Promise<{ github?: string; vercel?: string; supabase?: string }> }) {
+export default async function ConnectPage({ searchParams }: { searchParams: Promise<{ github?: string; vercel?: string; supabase?: string; resend?: string }> }) {
   const ctx = await requireMagicContext("/magic/connect");
   const sp = await searchParams;
   const connections = await getConnections(ctx);
@@ -65,9 +77,11 @@ export default async function ConnectPage({ searchParams }: { searchParams: Prom
     sp.github && GITHUB_MESSAGES[sp.github] ? { label: "GitHub", ...GITHUB_MESSAGES[sp.github] } : null,
     sp.vercel && VERCEL_MESSAGES[sp.vercel] ? { label: "Vercel", ...VERCEL_MESSAGES[sp.vercel] } : null,
     sp.supabase && SUPABASE_MESSAGES[sp.supabase] ? { label: "Supabase", ...SUPABASE_MESSAGES[sp.supabase] } : null,
+    sp.resend && RESEND_MESSAGES[sp.resend] ? { label: "Resend", ...RESEND_MESSAGES[sp.resend] } : null,
   ].filter((f): f is { label: string; tone: "ok" | "warn" | "bad"; text: string } => f !== null);
   const vercelConns = connections.filter((c) => c.provider === "vercel" && c.status !== "revoked");
   const supabaseConns = connections.filter((c) => c.provider === "supabase" && c.status !== "revoked");
+  const resendConn = connections.find((c) => c.provider === "resend" && c.status !== "revoked") ?? null;
 
   return (
     <>
@@ -123,6 +137,7 @@ export default async function ConnectPage({ searchParams }: { searchParams: Prom
                   )}
                   {p.id === "vercel" && vercelConns.length > 0 && <VercelDetails connections={vercelConns} canWrite={ctx.canWrite} />}
                   {p.id === "supabase" && supabaseConns.length > 0 && <SupabaseDetails connections={supabaseConns} canWrite={ctx.canWrite} />}
+                  {p.id === "resend" && resendConn && <ResendDetails connection={resendConn} canWrite={ctx.canWrite} />}
                   {conn && ctx.mode === "advanced" && (
                     <p className="mg-faint" style={{ marginTop: 6 }}>
                       Scopes: <code>{conn.scopes.join(", ") || "—"}</code> · verified {formatDate(conn.last_verified_at)}
@@ -291,6 +306,27 @@ function SupabaseDetails({ connections, canWrite }: { connections: { id: string;
           <a href="/api/magic/oauth/supabase/start">Connect another Supabase organization</a>. Each connection covers one organization.
           Disconnecting stops Magic using it; your databases keep running.
         </p>
+      )}
+    </div>
+  );
+}
+
+function ResendDetails({ connection, canWrite }: { connection: { id: string; status: string; last_error: string | null }; canWrite: boolean }) {
+  return (
+    <div style={{ marginTop: 10 }}>
+      {connection.status !== "connected" && (
+        <p className="mg-faint" style={{ color: "var(--red)" }}>
+          {connection.last_error ?? "This connection needs attention. Press Reconnect to fix it."}
+        </p>
+      )}
+      {canWrite && (
+        <form action={disconnectResendAction} className="mg-row" style={{ gap: 8, marginTop: 6 }}>
+          <input type="hidden" name="connectionId" value={connection.id} />
+          <button type="submit" className="mg-btn mg-btn-sm">
+            Disconnect
+          </button>
+          <span className="mg-faint">Your websites keep sending email with their own keys.</span>
+        </form>
       )}
     </div>
   );

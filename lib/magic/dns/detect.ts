@@ -74,3 +74,21 @@ export async function detectDnsProvider(input: string): Promise<DnsDetection> {
 
   return { hostname, apex, registered, nameservers, provider, usesVercel, summary };
 }
+
+/**
+ * The DMARC policy TXT records for a domain (looked up at _dmarc.<apex>).
+ * resolveRecords only takes ordinary host names, so the underscore label is
+ * added here after the domain itself has been validated.
+ */
+export async function resolveDmarc(domain: string): Promise<string[]> {
+  const host = normalizeHostname(domain);
+  if (!host) throw new Error("Invalid domain name");
+  const url = new URL(RESOLVER);
+  url.searchParams.set("name", `_dmarc.${apexDomain(host)}`);
+  url.searchParams.set("type", "TXT");
+  const res = await fetch(url, { headers: { accept: "application/dns-json" }, signal: AbortSignal.timeout(TIMEOUT_MS), cache: "no-store", redirect: "error" });
+  if (!res.ok) throw new Error(`DNS lookup failed (${res.status})`);
+  const body = (await res.json()) as DohResponse;
+  if (body.Status !== 0) return [];
+  return (body.Answer ?? []).filter((a) => a.type === TYPE_CODES.TXT).map((a) => a.data.replace(/^"|"$/g, ""));
+}
