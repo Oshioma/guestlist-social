@@ -28,6 +28,11 @@ large video.
 | `export` | When the last reel finishes: a ZIP of every made reel plus `footage-usage.csv` (which source seconds each reel used) and `project-report.json`. |
 | `purge_original` | Deletes an original after its 90-day retention, unless someone pressed "Keep 90 more days". |
 | `music` | When a track is added to the Music library (or retried). Reads its length, tempo and beat times (numpy: spectral-flux onsets, autocorrelation tempo, dynamic-programming beat tracker) and where the music gets going after a quiet intro. A track with no steady beat can still be used, just not cut to the beat. |
+| `transcribe` | After analysis, for each file with sound. faster-whisper (`VIDEO_WHISPER_MODEL`, default `small`, baked into the image) writes the speech with word timings onto the file (`video_assets.transcript`). If a reel with captions is made before this has run, the render transcribes the file itself, once. |
+
+### Captions
+
+On per project (Captions card) or per reel. Only shots that keep their own sound are captioned: their words are placed on the reel's clock (accounting for crossfades), grouped into short lines (up to ~18 characters or 4 words on vertical video, breaking at punctuation, pauses and cuts) and burned in with libass in one of four styles: Bold, Word by word (the word being said is highlighted), Boxed or Minimal. Each made reel also gets an `.srt` for platforms' own captions, included in the export ZIP. Corrections made in the editor are saved on the footage file's transcript, so they survive trims and fix the same words in every reel.
 
 ### Music
 

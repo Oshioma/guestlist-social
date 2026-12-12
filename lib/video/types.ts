@@ -57,6 +57,23 @@ export type MusicTrack = {
 };
 export type MusicTrackView = MusicTrack & { play_url: string | null; client_name: string | null };
 
+export const CAPTION_STYLES = ["bold", "karaoke", "boxed", "minimal"] as const;
+export type CaptionStyle = (typeof CAPTION_STYLES)[number];
+export const CAPTION_STYLE_LABEL: Record<CaptionStyle, string> = {
+  bold: "Bold",
+  karaoke: "Word by word",
+  boxed: "Boxed",
+  minimal: "Minimal",
+};
+export type CaptionLine = {
+  start: number;
+  end: number;
+  text: string;
+  asset_id: string | null;
+  src_start: number;
+  src_end: number;
+};
+
 export const MOODS = ["Upbeat", "Chill", "Emotional", "Luxury", "Fun", "Dramatic", "Acoustic", "Electronic"] as const;
 
 // How long before deletion the "back up your originals" prompt appears.
@@ -105,6 +122,8 @@ export type VideoProject = {
   music_track_id: string | null;
   beat_sync: boolean;
   music_volume: number;
+  captions: boolean;
+  caption_style: CaptionStyle;
   created_at: string;
   updated_at: string;
 };
@@ -174,10 +193,15 @@ export type ReelView = {
     // Absent = follow the project. track_id null = no music on this reel.
     music?: { track_id?: string | null; beat_sync?: boolean; volume?: number };
     music_used?: { track_id: string; title: string; beat_sync: boolean; volume: number } | null;
+    // Absent = follow the project.
+    captions?: { enabled?: boolean; style?: CaptionStyle };
+    captions_used?: { style: CaptionStyle; lines: number } | null;
+    caption_lines?: CaptionLine[];
   };
   play_url: string | null;
   download_url: string | null;
   poster_url: string | null;
+  captions_url: string | null;
   shots: ShotView[];
 };
 

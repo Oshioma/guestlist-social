@@ -390,7 +390,7 @@ export async function listProjectReels(
   const { data: reels } = await supabase
     .from("video_reels")
     .select(
-      "id, position, title, theme, purpose, target_duration_s, duration_s, aspect_ratio, status, error, settings, version, rendered_version, rendered_at, render_path, thumbnail_path"
+      "id, position, title, theme, purpose, target_duration_s, duration_s, aspect_ratio, status, error, settings, version, rendered_version, rendered_at, render_path, thumbnail_path, captions_path"
     )
     .eq("project_id", projectId)
     .order("position");
@@ -421,6 +421,18 @@ export async function listProjectReels(
     const { data } = await supabase.storage.from(DERIVED_BUCKET).createSignedUrls(covers, 60 * 60);
     for (const s of data ?? []) if (s.path && s.signedUrl) play.set(s.path, s.signedUrl);
   }
+  const srt = new Map<string, string>();
+  await Promise.all(
+    reels
+      .filter((r) => r.captions_path)
+      .map(async (r) => {
+        const name = (r.title as string).replace(/[^\w\- ]+/g, "").trim() || "reel";
+        const { data: d } = await supabase.storage
+          .from(DERIVED_BUCKET)
+          .createSignedUrl(r.captions_path as string, 60 * 60, { download: `${name}.srt` });
+        if (d?.signedUrl) srt.set(r.id, d.signedUrl);
+      })
+  );
   const { data: decisions } = await supabase
     .from("video_edit_decisions")
     .select("id, reel_id, position, segment_id, asset_id, src_start_s, src_end_s, enhance, text_overlay, locked, crop, audio")
@@ -480,6 +492,7 @@ export async function listProjectReels(
       play_url: r.render_path ? play.get(r.render_path) ?? null : null,
       download_url: download.get(r.id) ?? null,
       poster_url: r.thumbnail_path ? play.get(r.thumbnail_path) ?? null : null,
+      captions_url: srt.get(r.id) ?? null,
       shots,
     };
   });

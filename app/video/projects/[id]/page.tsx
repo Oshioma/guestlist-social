@@ -21,6 +21,7 @@ import FootageBrowser from "./FootageBrowser";
 import RecheckButton from "./RecheckButton";
 import ReelPlan from "./ReelPlan";
 import MusicCard from "./MusicCard";
+import CaptionsCard from "./CaptionsCard";
 
 export const dynamic = "force-dynamic";
 
@@ -217,6 +218,11 @@ export default async function VideoProjectPage({ params }: { params: Promise<{ i
             trackId={project.music_track_id}
             beatSync={project.beat_sync ?? true}
             volume={Number(project.music_volume ?? 0.8)}
+          />
+          <CaptionsCard
+            projectId={project.id}
+            enabled={Boolean(project.captions)}
+            style={project.caption_style ?? "bold"}
           />
           <Card className="space-y-3">
             <h2 className="text-base font-semibold">Brief</h2>
