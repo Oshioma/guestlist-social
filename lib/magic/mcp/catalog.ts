@@ -30,7 +30,7 @@ export const MAGIC_TOOLS: readonly MagicToolInfo[] = [
   t("magic_get_onboarding_status", "Onboarding", 2, "read", "Show the current onboarding question and answers so far."),
   t("magic_update_requirements", "Onboarding", 2, "write", "Save the user's answers about what they want to build."),
   t("magic_get_connection_links", "Onboarding", 2, "read", "Links for the user to connect GitHub, Vercel, Supabase and Resend."),
-  t("magic_resume_setup", "Onboarding", 6, "write", "Continue a setup that was paused or interrupted."),
+  t("magic_resume_setup", "Onboarding", 6, "write", "Continue a setup that was paused or stopped by a problem."),
   // Projects — "Magic Context", "Magic Status"
   t("magic_list_projects", "Projects", 2, "read", "List the user's websites and their status."),
   t("magic_create_project", "Projects", 2, "write", "Create a new website project."),
@@ -40,7 +40,7 @@ export const MAGIC_TOOLS: readonly MagicToolInfo[] = [
   t("magic_update_project_context", "Projects", 2, "write", "Record decisions, known issues and outstanding tasks."),
   // Infrastructure — "Run Magic", "Magic Check"
   t("magic_plan_setup", "Infrastructure", 2, "read", "Show which accounts and services the website needs, and why."),
-  t("magic_execute_setup", "Infrastructure", 6, "sensitive", "Start the setup workflow after the user approves the plan."),
+  t("magic_execute_setup", "Infrastructure", 6, "write", "Start the automatic setup after the user agrees to the plan (costly steps still ask for approval)."),
   t("magic_get_setup_status", "Infrastructure", 6, "read", "Progress of the setup workflow."),
   t("magic_check_connections", "Infrastructure", 3, "read", "Check which provider accounts are connected and healthy."),
   t("magic_get_infrastructure", "Infrastructure", 4, "read", "List the website's repository, hosting, database and email resources."),
@@ -60,7 +60,6 @@ export const MAGIC_TOOLS: readonly MagicToolInfo[] = [
   t("magic_get_database_schema", "Database", 5, "read", "Tables, columns and security policies."),
   t("magic_plan_migration", "Database", 5, "write", "Propose a database change: Magic reviews the SQL and asks the user to approve it before it runs."),
   t("magic_get_approval", "Database", 5, "read", "Whether the user has approved a request, and what happened when it ran."),
-  t("magic_apply_migration", "Database", 6, "sensitive", "Apply an approved database change as part of a setup workflow."),
   t("magic_check_database_security", "Database", 5, "read", "Check row-level security on every table."),
   t("magic_get_database_health", "Database", 8, "read", "Database status and usage."),
   // Domains — "Magic Domain" (Vercel-first)
@@ -109,4 +108,4 @@ export function toolsAvailableAtStage(stage: number): MagicToolInfo[] {
 }
 
 /** Current build stage of the MCP server. Bumped as stages ship. */
-export const MAGIC_MCP_LIVE_STAGE = 5;
+export const MAGIC_MCP_LIVE_STAGE = 6;

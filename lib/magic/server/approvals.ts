@@ -99,7 +99,7 @@ export async function requestApproval(
       risk: input.risk,
       summary: input.summary.slice(0, 300),
       plan,
-      requested_via: actor.via === "claude" ? "claude" : "web",
+      requested_via: actor.via === "claude" ? "claude" : actor.via === "system" ? "system" : "web",
     })
     .select(COLUMNS)
     .single();

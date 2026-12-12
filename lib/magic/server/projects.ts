@@ -28,7 +28,7 @@ export type Actor = {
   supabase: SupabaseClient;
   plan: MagicPlan;
   canWrite: boolean;
-  via: "user" | "claude";
+  via: "user" | "claude" | "system";
 };
 
 export type ProjectRow = {

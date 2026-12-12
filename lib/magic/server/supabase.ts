@@ -1036,3 +1036,13 @@ export async function runApprovedMigration(actor: Actor, approval: ApprovalRow):
   }
   return { name: plan.name, findings };
 }
+
+/** The browser-safe connection details for a ready database (URL + publishable key), or null. */
+export async function databaseClientConfig(actor: Actor, projectId: string): Promise<{ url: string; publishableKey: string; authUrlsDone: boolean } | null> {
+  await getProject(actor, projectId);
+  const row = await dbResource(actor, projectId);
+  if (!row || row.status !== "active" || !REF_RE.test(row.external_id)) return null;
+  const key = typeof row.metadata?.publishable_key === "string" ? (row.metadata.publishable_key as string) : null;
+  if (!key) return null;
+  return { url: apiUrlFor(row.external_id), publishableKey: key, authUrlsDone: stepsOf(row).auth_urls?.status === "done" };
+}

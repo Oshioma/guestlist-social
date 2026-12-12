@@ -106,6 +106,9 @@ Outbound calls go only to fixed provider API hosts and a fixed DoH resolver.
 Customer-supplied domains are validated (`normalizeHostname`: no IPs,
 localhost, ports or credentials) and passed only as query parameters. Redirects
 are disabled on DoH calls. `next` parameters are restricted to internal paths.
+The workflow's live-site and sign-up checks (Stage 6) fetch only `https://`
+URLs on a single-label `*.vercel.app` host or the website's own primary domain
+(no ports, credentials or IPs), with redirects disabled.
 
 ## Webhooks and CSRF
 Webhooks (Stage 3+) are verified by signature and deduplicated by
@@ -133,6 +136,14 @@ go straight to Vercel (secrets as "sensitive") and are never stored, logged or
 returned; only names are recorded. Customer-supplied owner/repo names
 are validated and used only as path segments on the fixed `api.github.com` host
 (`redirect: "error"`).
+
+## Workflow engine (Stage 6)
+`/api/magic/cron/tick` requires `Authorization: Bearer $CRON_SECRET`
+(constant-time compare) and refuses everything if the secret is unset; it does
+not trust `x-vercel-cron`. `magic_claim_jobs` and `magic_jobs` are service-role
+only. The engine acts for the person who started/resumed a setup and checks
+before every step that they are still owner or admin. It can't approve
+anything: steps that need approval create a request and wait for a person.
 
 ## Rate limiting
 Postgres fixed-window limiter (`check_rate_limit`) on sign-up, sign-in and DNS

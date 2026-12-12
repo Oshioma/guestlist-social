@@ -49,6 +49,9 @@ import {
   type DatabaseInfo,
 } from "../server/supabase";
 import { approvalUrl, getApproval, isExpired } from "../server/approvals";
+import { after } from "next/server";
+import { getSetupStatus, resumeSetup, runDueJobs, startSetup, type SetupView } from "../workflow/engine";
+import { httpCheck, missingConnections, safeLiveUrl } from "../workflow/steps";
 import { MAGIC_MCP_LIVE_STAGE, MAGIC_TOOLS } from "./catalog";
 import { ToolError, type ToolDef, type ToolOutput } from "./jsonrpc";
 
@@ -427,8 +430,9 @@ const planSetup: Tool = {
       `Setup plan for ${p.name} (${plan.templateLabel}):`,
       ...plan.summary.map((s) => `• ${s}`),
       ...(plan.costNotes.length ? ["Costs:", ...plan.costNotes.map((c) => `• ${c}`)] : []),
-      "Available now: once GitHub is connected (magic_check_connections), magic_create_repository creates the private code repository with the starter website; " +
-        "once Vercel is connected, magic_create_hosting puts it online; once Supabase is connected, magic_create_database prepares the database for the user to approve. Email setup arrives in a later stage of Magic Setup. The user can review the plan at " +
+      "Next: if the user agrees, start the automatic setup with magic_execute_setup. It creates the private GitHub repository with the starter website, " +
+        "the Supabase database (after the user approves it), the Vercel hosting and settings, publishes the website and checks it. Missing accounts and approvals pause it with links for the user. " +
+        "Own-domain and email setup arrive in a later stage of Magic Setup. The user can follow progress at " +
         `${ctx.origin}/magic/projects/${p.id}.`,
     ].join("\n");
     return { text, data: { ready: true, project: projectSummary(p, ctx.origin), plan, liveStage: MAGIC_MCP_LIVE_STAGE } };
@@ -860,6 +864,141 @@ const getApprovalTool: Tool = {
   },
 };
 
+// ── Stage 6: setup workflow ─────────────────────────────────────────────────
+
+const STEP_MARK: Record<string, string> = { completed: "✓", skipped: "–", failed: "✗", running: "…", retrying: "↻", queued: "·", pending: "·", cancelled: "×", awaiting_authorisation: "⏸", awaiting_approval: "⏸", awaiting_external_verification: "…" };
+
+function setupText(s: SetupView, origin: string): string {
+  const lines = s.steps.map((st) => {
+    const detail = st.status === "failed" || st.status === "retrying" ? st.lastError ?? st.note : st.note;
+    return `${STEP_MARK[st.status] ?? "·"} ${st.title}${detail ? `: ${detail}` : ""}${st.actionUrl && st.status.startsWith("awaiting_") ? ` (${st.actionUrl})` : ""}`;
+  });
+  const next: Record<string, string> = {
+    awaiting_authorisation: "Setup is paused until the user connects the accounts listed above.",
+    awaiting_approval: "Setup is paused until the user approves the request linked above. Don't approve on their behalf.",
+    failed: "Setup stopped. Explain the problem in plain English; after it's fixed, magic_resume_setup continues from the step that stopped.",
+    completed: "Setup is complete.",
+    partially_complete: "Everything available today is set up; domain and email arrive in a later stage of Magic Setup.",
+    cancelled: "The user stopped this setup.",
+  };
+  return [`Setup: ${s.statusLabel}`, ...lines, next[s.status] ?? "Setup is running; check again with magic_get_setup_status in a minute.", `Progress page: ${origin}/magic/projects/${s.projectId}`].join("\n");
+}
+
+function kick(workflowId: string) {
+  after(async () => {
+    try {
+      await runDueJobs({ workflowId, budgetMs: 25_000, worker: "kick" });
+    } catch {
+      // The minute tick picks it up.
+    }
+  });
+}
+
+const executeSetupTool: Tool = {
+  name: "magic_execute_setup",
+  title: "Start the automatic setup",
+  description:
+    "Start setting up the website end to end in the user's own accounts: GitHub repository with starter code, Supabase database (if needed), Vercel hosting, settings, deployment and checks. Call only after the user has seen magic_plan_setup and agreed. Steps that cost money or create a database pause and give the user an approval link; missing accounts pause with a link to connect them. Returns immediately; follow with magic_get_setup_status. Safe to call again: it returns the setup already running.",
+  input: z.object({ projectId }),
+  scope: "magic:write",
+  readOnly: false,
+  openWorld: true,
+  timeoutMs: 20_000,
+  handler: async (args: { projectId: string }, ctx) => {
+    if (!(await checkRateLimit(`magic-setup-start:${ctx.actor.accountId}`, 10, 3600))) throw new ToolError("Too many setups started in the last hour. Try again later.");
+    const { setup, started } = await startSetup(ctx.actor, args.projectId, { origin: ctx.origin });
+    kick(setup.id);
+    const missing = setup.status === "queued" ? await missingConnections(ctx.actor.accountId, (await getProjectSafe(ctx, args.projectId))!) : [];
+    return {
+      text: [
+        started ? "Setup started. It runs in the background; the user can close the chat." : "A setup was already running for this website:",
+        missing.length ? `It will pause until these are connected at ${ctx.origin}/magic/connect: ${missing.map((m) => m.provider).join(", ")}.` : null,
+        setupText(setup, ctx.origin),
+      ]
+        .filter(Boolean)
+        .join("\n"),
+      data: { setup },
+    };
+  },
+};
+
+async function getProjectSafe(ctx: McpContext, projectId: string) {
+  try {
+    return (await getProject(ctx.actor, projectId)).setup_plan;
+  } catch {
+    return null;
+  }
+}
+
+const getSetupStatusTool: Tool = {
+  name: "magic_get_setup_status",
+  title: "Setup progress",
+  description: "Progress of the website's automatic setup: each step, what it's waiting for (with links for the user), and any problem. Read-only.",
+  input: z.object({ projectId }),
+  scope: "magic:read",
+  readOnly: true,
+  openWorld: false,
+  timeoutMs: 10_000,
+  handler: async (args: { projectId: string }, ctx) => {
+    const s = await getSetupStatus(ctx.actor, args.projectId);
+    if (!s) return { text: "Setup hasn't been started for this website. After the user agrees to the plan (magic_plan_setup), start it with magic_execute_setup.", data: { setup: null } };
+    return { text: setupText(s, ctx.origin), data: { setup: s } };
+  },
+};
+
+const resumeSetupTool: Tool = {
+  name: "magic_resume_setup",
+  title: "Resume the setup",
+  description: "Continue a setup that stopped because of a problem (retries the step that stopped, asking for a new approval if one was rejected or expired), or check again now if it's waiting. Ask the user first if the problem needed them to do something.",
+  input: z.object({ projectId }),
+  scope: "magic:write",
+  readOnly: false,
+  openWorld: true,
+  timeoutMs: 15_000,
+  handler: async (args: { projectId: string }, ctx) => {
+    const current = await getSetupStatus(ctx.actor, args.projectId);
+    if (!current) throw new ToolError("Setup hasn't been started for this website. Use magic_execute_setup.");
+    if (!(await checkRateLimit(`magic-setup-resume:${ctx.actor.accountId}`, 30, 600))) throw new ToolError("Resumed very recently. Wait a minute and check magic_get_setup_status.");
+    const s = await resumeSetup(ctx.actor, current.id);
+    kick(s.id);
+    return { text: `Resumed.\n${setupText(s, ctx.origin)}`, data: { setup: s } };
+  },
+};
+
+const verifyInfrastructureTool: Tool = {
+  name: "magic_verify_infrastructure",
+  title: "Verify the website's infrastructure",
+  description: "Check every part of the website is reachable and linked: accounts connected, repository on GitHub, Vercel project and latest deployment, the live address answering, and the database. Read-only.",
+  input: z.object({ projectId }),
+  scope: "magic:read",
+  readOnly: true,
+  openWorld: true,
+  timeoutMs: 40_000,
+  handler: async (args: { projectId: string }, ctx) => {
+    if (!(await checkRateLimit(`magic-verify:${ctx.actor.accountId}`, 20, 600))) throw new ToolError("Checked very recently. Try again in a minute.");
+    const plan = await getProjectSafe(ctx, args.projectId);
+    const [repo, hosting, db, missing] = await Promise.all([
+      getProjectRepository(ctx.actor, args.projectId, { live: true }).catch(() => null),
+      getProjectHosting(ctx.actor, args.projectId, { live: true }).catch(() => null),
+      getProjectDatabase(ctx.actor, args.projectId).catch(() => null),
+      plan ? missingConnections(ctx.actor.accountId, plan).catch(() => []) : Promise.resolve([]),
+    ]);
+    const checks: { name: string; ok: boolean; detail: string }[] = [];
+    checks.push({ name: "Accounts", ok: !missing.length, detail: missing.length ? missing.map((m) => m.reason).join(" ") : "All needed accounts are connected." });
+    checks.push({ name: "Repository", ok: !!repo && !repo.missing && repo.status === "active", detail: repo ? `${repo.fullName}${repo.missing ? " (GitHub no longer shows it)" : ""}` : "None yet." });
+    const latest = hosting?.deployments?.find((d) => d.target === "production");
+    checks.push({ name: "Hosting", ok: hosting?.status === "active" && latest?.state === "ready", detail: hosting ? `${hosting.name}: latest deployment ${latest?.state ?? "none"}` : "Not on Vercel yet." });
+    const url = safeLiveUrl(hosting?.liveUrl, null);
+    if (url) {
+      const r = await httpCheck(url);
+      checks.push({ name: "Live website", ok: r.ok, detail: `${url.origin} answered ${r.status || "nothing"}${r.protectedSite ? " (behind Vercel's login protection)" : ""}` });
+    } else checks.push({ name: "Live website", ok: false, detail: "No live address yet." });
+    if (plan && (plan.features.database || plan.features.auth)) checks.push({ name: "Database", ok: db?.status === "ready", detail: db ? `${db.name}: ${db.status}${db.problem ? ` (${db.problem})` : ""}` : "None yet." });
+    const text = checks.map((c) => `${c.ok ? "✓" : "✗"} ${c.name}: ${c.detail}`).join("\n");
+    return { text, data: { checks } };
+  },
+};
+
 const IMPLEMENTED: Tool[] = [
   magicStart,
   getOnboardingStatus,
@@ -887,6 +1026,10 @@ const IMPLEMENTED: Tool[] = [
   checkDbSecurityTool,
   planMigrationTool,
   getApprovalTool,
+  executeSetupTool,
+  getSetupStatusTool,
+  resumeSetupTool,
+  verifyInfrastructureTool,
 ];
 
 /** Tools Claude sees: implemented AND live at the current stage per the catalogue. */
