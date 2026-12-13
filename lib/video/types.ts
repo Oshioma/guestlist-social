@@ -235,6 +235,7 @@ export type ShotView = {
   rotation: number;
   has_audio: boolean;
   text: string | null; // the on-screen line the style wrote for this shot
+  beat: string | null; // the style's story beat for this shot, e.g. "Hook"
 };
 
 export type ReelView = {

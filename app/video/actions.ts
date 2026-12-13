@@ -708,6 +708,83 @@ export async function saveReelText(input: z.input<typeof ReelTextInput>): Promis
   return { ok: true };
 }
 
+const ShotTextsInput = z.object({
+  reelId: z.string().uuid(),
+  showText: z.boolean(),
+  texts: z
+    .array(z.object({ decisionId: z.string().uuid(), text: z.string().trim().max(80, "Keep each line under 80 characters") }))
+    .max(100),
+  remake: z.boolean().default(false),
+});
+
+// Edit the text over every shot at once. The reel becomes a "story" reel
+// (each shot shows its own line); the opening and closing lines are kept in
+// step with the first and last shot so clearing one really removes it.
+export async function saveShotTexts(input: z.input<typeof ShotTextsInput>): Promise<Result> {
+  await staff();
+  const parsed = ShotTextsInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the text" };
+  const { reelId, showText, texts, remake } = parsed.data;
+  const supabase = await createClient();
+  const { data: reel } = await supabase
+    .from("video_reels")
+    .select("id, project_id, settings")
+    .eq("id", reelId)
+    .maybeSingle();
+  if (!reel) return { ok: false, error: "Reel not found" };
+  const { data: rows, error: rowsError } = await supabase
+    .from("video_edit_decisions")
+    .select("id, position, text_overlay")
+    .eq("reel_id", reelId)
+    .order("position");
+  if (rowsError) return { ok: false, error: rowsError.message };
+  const shots = rows ?? [];
+  const wanted = new Map(texts.map((t) => [t.decisionId, t.text]));
+  if (shots.length !== wanted.size || !shots.every((r) => wanted.has(r.id))) {
+    return { ok: false, error: "The shots changed while you were typing. Refresh the page and try again." };
+  }
+
+  let changed = false;
+  for (const r of shots) {
+    const overlay = (r.text_overlay ?? {}) as Record<string, unknown>;
+    const next = wanted.get(r.id) ?? "";
+    if (String(overlay.text ?? "").trim() === next) continue;
+    const { error } = await supabase
+      .from("video_edit_decisions")
+      .update({ text_overlay: { ...overlay, text: next || null } })
+      .eq("id", r.id);
+    if (error) return { ok: false, error: error.message };
+    changed = true;
+  }
+
+  const before = (reel.settings ?? {}) as Record<string, unknown>;
+  const first = wanted.get(shots[0]?.id ?? "") ?? "";
+  const last = wanted.get(shots[shots.length - 1]?.id ?? "") ?? "";
+  const settings = { ...before, show_text: showText, text_mode: "story", hook_text: first, cta_text: last };
+  if (
+    Boolean(before.show_text) !== showText ||
+    before.text_mode !== "story" ||
+    (before.hook_text ?? "") !== first ||
+    (before.cta_text ?? "") !== last
+  ) {
+    const { error } = await supabase.from("video_reels").update({ settings }).eq("id", reelId);
+    if (error) return { ok: false, error: error.message };
+    changed = true;
+  }
+
+  if (changed) {
+    await logFeedback({
+      project_id: reel.project_id,
+      reel_id: reelId,
+      action: "text_edited",
+      detail: { show_text: showText, texts: shots.map((r) => wanted.get(r.id) ?? "") },
+    });
+    await reelChanged(reelId, reel.project_id);
+  }
+  if (remake) return remakeReel(reelId);
+  return { ok: true };
+}
+
 const ReelLookInput = z.object({
   reelId: z.string().uuid(),
   // null = follow the project's style

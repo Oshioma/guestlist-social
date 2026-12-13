@@ -192,3 +192,20 @@ def test_restyle_reel(monkeypatch):
     assert rows[0]["text_overlay"]["text"] == "POV: you found it"
     assert rows[1]["locked"] and "text" not in rows[1]["text_overlay"]  # approved shots stay exactly as they were
     assert json.dumps(supa.rpcs) == json.dumps([["video_enqueue_render", {"p_reel": "r1"}]])
+
+
+def test_shot_text_placement():
+    from gl_video.produce import shot_text
+
+    # Hook-and-CTA reel: opening line on the first shot, CTA at the bottom of the last.
+    assert shot_text(0, 3, "", "Open", "Book now") == ("Open", "top")
+    assert shot_text(1, 3, "", "Open", "Book now") == (None, "top")
+    assert shot_text(2, 3, "", "Open", "Book now") == ("Book now", "bottom")
+    # Story reel: each shot's own line; an edited closing line stays at the bottom.
+    assert shot_text(1, 3, " Middle ", "Open", "Book now") == ("Middle", "top")
+    assert shot_text(2, 3, "Book now", "Open", "Book now") == ("Book now", "bottom")
+    assert shot_text(2, 3, "Another beat", "Open", "Book now") == ("Another beat", "top")
+    # A cleared line shows nothing once the opening/closing lines match it.
+    assert shot_text(0, 3, "", "", "") == (None, "top")
+    # One-shot reel keeps its line at the top.
+    assert shot_text(0, 1, "Only", "Only", "Only") == ("Only", "top")

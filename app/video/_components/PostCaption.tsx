@@ -31,15 +31,15 @@ export default function PostCaption({
   return (
     <div className={compact ? "space-y-1" : "space-y-2 rounded-2xl border border-zinc-200 bg-white px-5 py-4"}>
       <div className="flex items-center justify-between gap-3">
-        <span className={compact ? "text-xs font-medium text-zinc-500" : "text-base font-semibold"}>Post caption</span>
-        <button type="button" onClick={copy} className="text-xs font-medium text-zinc-700 underline hover:text-zinc-900">
+        <span className={compact ? "text-base font-medium text-zinc-500" : "text-lg font-semibold"}>Post caption</span>
+        <button type="button" onClick={copy} className="text-base font-medium text-zinc-700 underline hover:text-zinc-900">
           {copied ? "Copied" : "Copy"}
         </button>
       </div>
       {caption?.trim() && (
-        <p className={`whitespace-pre-line text-zinc-700 ${compact ? "line-clamp-3 text-xs" : "text-sm"}`}>{caption}</p>
+        <p className={`whitespace-pre-line text-zinc-700 ${compact ? "line-clamp-4 text-base" : "text-lg"}`}>{caption}</p>
       )}
-      {tags && <p className={`text-sky-700 ${compact ? "text-xs" : "text-sm"}`}>{tags}</p>}
+      {tags && <p className={`text-sky-700 ${compact ? "text-base" : "text-lg"}`}>{tags}</p>}
     </div>
   );
 }

@@ -41,6 +41,21 @@ def _source(supa, asset: dict) -> tuple[str, bool]:
     raise MediaError(f"The footage for {asset.get('original_filename', 'a shot')} is no longer available.")
 
 
+def shot_text(i: int, count: int, own: str, hook: str, cta: str) -> tuple[str | None, str]:
+    """The line shown over shot i and where: the shot's own line (story
+    reels), else the opening line over the first shot and the call to action
+    over the last. The call to action always sits at the bottom."""
+    own, hook, cta = own.strip(), hook.strip(), cta.strip()
+    last = i == count - 1 and i > 0
+    if own:
+        return own, "bottom" if last and own == cta else "top"
+    if i == 0 and hook:
+        return hook, "top"
+    if i == count - 1 and cta:
+        return cta, "bottom"
+    return None, "top"
+
+
 def handle_render(job) -> None:
     supa = job.supa
     reel = supa.select_one("video_reels", {"id": job.row["reel_id"]})
@@ -94,16 +109,8 @@ def handle_render(job) -> None:
             track_src = supa.signed_url(DERIVED, a["proxy_path"]) if a.get("proxy_path") else src
             crop = render.track_subject(track_src, start, end - start, rotation)
             supa.update("video_edit_decisions", {"id": d["id"]}, {"crop": crop})
-        text, pos = None, "top"
-        own = str((d.get("text_overlay") or {}).get("text") or "").strip() if story else ""
-        if own:
-            text = own  # the style's line for this beat
-        elif i == 0 and hook:
-            text = hook
-        elif i == len(decisions) - 1 and cta:
-            text, pos = cta, "bottom"
-        if story and i == len(decisions) - 1 and cta and not own:
-            pos = "bottom"
+        own = str((d.get("text_overlay") or {}).get("text") or "") if story else ""
+        text, pos = shot_text(i, len(decisions), own, hook, cta)
         meta = a.get("metadata") or {}
         src_w, src_h = orient.display_size(int(a.get("width") or 1920), int(a.get("height") or 1080), rotation)
         shots.append(render.Shot(
