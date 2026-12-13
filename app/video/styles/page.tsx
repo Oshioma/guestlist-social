@@ -4,7 +4,7 @@ import StylesManager from "./StylesManager";
 export const dynamic = "force-dynamic";
 
 export default async function VideoStyles() {
-  const presets = await listStylePresets(true);
+  const presets = await listStylePresets(true, true);
   return (
     <div className="mx-auto max-w-3xl space-y-6">
       <div>

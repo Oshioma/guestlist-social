@@ -29,7 +29,27 @@ large video.
 | `purge_original` | Deletes an original after its 90-day retention, unless someone pressed "Keep 90 more days". |
 | `music` | When a track is added to the Music library (or retried). Reads its length, tempo and beat times (numpy: spectral-flux onsets, autocorrelation tempo, dynamic-programming beat tracker) and where the music gets going after a quiet intro. A track with no steady beat can still be used, just not cut to the beat. |
 | `transcribe` | After analysis, for each file with sound. faster-whisper (`VIDEO_WHISPER_MODEL`, default `small`, baked into the image) writes the speech with word timings onto the file (`video_assets.transcript`). If a reel with captions is made before this has run, the render transcribes the file itself, once. |
+| `trends` | Weekly (Monday 06:17 UTC) or "Find new trends now". Claude researches trending short-form formats with web search and adds up to 5 draft styles for staff to review. |
 | `orient` | Someone pressed **Rotate** on a file (payload `rotation`), or the file was analysed before orientation was checked (no payload: detect). Saves the rotation, turns the thumbnails, resets automatic framing and re-makes reels that use the file. |
+
+### Trending styles
+
+A style is a whole recipe, not just a look: story beats, a hook formula, an
+on-screen text rule (none / hook + call to action / a line per beat), a
+caption style, a font, a music mood and a post-caption tone
+(`video_style_presets.recipe`, normalised in `gl_video/styles.py`). With a
+recipe style the planner writes each reel's hook, the line on each beat and
+the post caption with hashtags; the render shows the lines and uses the
+style's captions and font (a client's brand-kit font still wins). A reel can
+take its own style ("Style" in the reel editor): an `edit` job with
+`payload.style_id` rebuilds it in that style. Changing the project's style
+re-plans its reels.
+
+Every Monday (pg_cron `video-trend-research`, or **Find new trends now** on
+the Styles page) a `trends` job has Claude search the web for formats working
+now (`gl_video/trends.py`: web search for notes, then a JSON call to turn them
+into recipes). New styles arrive as drafts; staff approve them before anyone
+can pick them. A starter library of proven formats is seeded by the migration.
 
 ### Which way is up
 

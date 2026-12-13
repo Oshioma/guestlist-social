@@ -112,13 +112,16 @@ export async function updateVideoProject(id: string, input: ProjectInputT): Prom
   const supabase = await createClient();
   const { data: before } = await supabase
     .from("video_projects")
-    .select(`brief_version, ${BRIEF_FIELDS.join(", ")}`)
+    .select(`brief_version, style_preset_id, ${BRIEF_FIELDS.join(", ")}`)
     .eq("id", id)
     .maybeSingle();
   if (!before) return { ok: false, error: "Project not found" };
 
   const row = toRow(parsed.data);
-  const prev = before as unknown as Record<string, unknown> & { brief_version: number };
+  const prev = before as unknown as Record<string, unknown> & {
+    brief_version: number;
+    style_preset_id: string | null;
+  };
   const briefChanged = BRIEF_FIELDS.some((f) => (prev[f] ?? "") !== (row[f] ?? ""));
   const { error } = await supabase
     .from("video_projects")
@@ -127,8 +130,21 @@ export async function updateVideoProject(id: string, input: ProjectInputT): Prom
   if (error) return { ok: false, error: error.message };
 
   if (briefChanged) await queueBriefMatch(id);
+  else if ((prev.style_preset_id ?? null) !== (row.style_preset_id ?? null)) await replanForNewStyle(id);
   revalidatePath(`/video/projects/${id}`);
   return { ok: true };
+}
+
+// A new style rewrites the whole story, so reels already planned are planned
+// again in it (and made straight away unless the plan needs approval).
+// Projects not planned yet just use the style when they are.
+async function replanForNewStyle(projectId: string): Promise<void> {
+  const supabase = await createClient();
+  const { count } = await supabase
+    .from("video_reels")
+    .select("id", { count: "exact", head: true })
+    .eq("project_id", projectId);
+  if (count) await planReels({ projectId });
 }
 
 // Queue the brief match if the project has analysed footage. Caller has
@@ -485,6 +501,57 @@ export async function setStylePresetActive(id: string, active: boolean): Promise
   const { error } = await supabase.from("video_style_presets").update({ active }).eq("id", id);
   if (error) return { ok: false, error: error.message };
   revalidatePath("/video/styles");
+  return { ok: true };
+}
+
+// Research drafts: approve to make a style pickable, reject to set it aside.
+export async function reviewStylePreset(id: string, verdict: "approve" | "reject"): Promise<Result> {
+  await staff();
+  if (!z.string().uuid().safeParse(id).success) return { ok: false, error: "Style not found" };
+  const supabase = await createClient(); // RLS: staff only
+  const { error } = await supabase
+    .from("video_style_presets")
+    .update(verdict === "approve" ? { status: "approved", active: true } : { status: "rejected", active: false })
+    .eq("id", id);
+  if (error) return { ok: false, error: error.message };
+  revalidatePath("/video/styles");
+  return { ok: true };
+}
+
+// Run the weekly trend research now (once per week; a second press while it
+// runs does nothing). New styles arrive as drafts to review.
+export async function researchTrendsNow(): Promise<Result> {
+  await staff();
+  const admin = createAdminClient(); // jobs are system-written; staff checked above
+  const { error } = await admin.rpc("video_enqueue_trend_research");
+  if (error) return { ok: false, error: error.message };
+  await pokeVideoWorker();
+  revalidatePath("/video/styles");
+  return { ok: true };
+}
+
+// Give one reel its own style: the AI rebuilds it to the style's story,
+// rewrites its words, and the reel is re-made.
+export async function restyleReel(reelId: string, styleId: string): Promise<Result> {
+  await staff();
+  const ids = z.object({ reel: z.string().uuid(), style: z.string().uuid() }).safeParse({ reel: reelId, style: styleId });
+  if (!ids.success) return { ok: false, error: "That didn't look right" };
+  const supabase = await createClient(); // RLS: staff only
+  const [{ data: reel }, { data: style }] = await Promise.all([
+    supabase.from("video_reels").select("id, project_id").eq("id", ids.data.reel).maybeSingle(),
+    supabase.from("video_style_presets").select("id, name").eq("id", ids.data.style)
+      .eq("active", true).eq("status", "approved").maybeSingle(),
+  ]);
+  if (!reel) return { ok: false, error: "Reel not found" };
+  if (!style) return { ok: false, error: "That style isn't available" };
+  const admin = createAdminClient();
+  const { error } = await admin.rpc("video_enqueue_restyle", { p_reel: reel.id, p_style: style.id });
+  if (error) return { ok: false, error: error.message };
+  await logFeedback({ project_id: reel.project_id, reel_id: reel.id, action: "instruction",
+                      detail: { instruction: `Use the style "${style.name}"` } });
+  await pokeVideoWorker();
+  revalidatePath(`/video/projects/${reel.project_id}`);
+  revalidatePath(`/video/projects/${reel.project_id}/reels/${reel.id}`);
   return { ok: true };
 }
 

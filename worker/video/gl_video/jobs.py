@@ -32,12 +32,13 @@ from .produce import (
     handle_render,
     handle_transcribe,
 )
+from .trends import handle_trends
 
 log = logging.getLogger("gl_video")
 
 ORIGINALS = "video-originals"
 DERIVED = "video-derived"
-KINDS = ["ingest", "analyse", "match", "plan", "edit", "render", "export", "purge_original", "music", "transcribe", "orient"]
+KINDS = ["ingest", "analyse", "match", "plan", "edit", "render", "export", "purge_original", "music", "transcribe", "orient", "trends"]
 HEARTBEAT_S = 10
 
 
@@ -129,6 +130,7 @@ HANDLERS: dict[str, Callable[[Job], None]] = {
     "music": handle_music,
     "transcribe": handle_transcribe,
     "orient": handle_orient,
+    "trends": handle_trends,
 }
 
 

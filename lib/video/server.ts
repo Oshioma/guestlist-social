@@ -51,10 +51,13 @@ export async function getClient(id: number): Promise<ClientOption | null> {
   return { id: data.id as number, name: (data.name as string) ?? `Client ${id}` };
 }
 
-export async function listStylePresets(includeInactive = false): Promise<StylePreset[]> {
+// Pickers get approved styles only; the Styles library also sees research
+// drafts waiting for review (and rejected ones).
+export async function listStylePresets(includeInactive = false, includeDrafts = false): Promise<StylePreset[]> {
   const supabase = await createClient();
   let q = supabase.from("video_style_presets").select("*").order("sort_order").order("name");
   if (!includeInactive) q = q.eq("active", true);
+  if (!includeDrafts) q = q.eq("status", "approved");
   const { data } = await q;
   return (data ?? []) as StylePreset[];
 }
@@ -483,6 +486,7 @@ export async function listProjectReels(
       src_start_s: Number(d.src_start_s),
       src_end_s: Number(d.src_end_s),
       role: (d.text_overlay as { role?: string } | null)?.role ?? null,
+      text: (d.text_overlay as { text?: string } | null)?.text?.trim() || null,
       enhance: (d.enhance ?? {}) as Record<string, boolean>,
       description: seg?.description ?? null,
       shot_type: seg?.shot_type ?? null,

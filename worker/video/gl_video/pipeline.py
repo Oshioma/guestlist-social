@@ -12,7 +12,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
-from . import analysis, matcher, orient, planner
+from . import analysis, matcher, orient, planner, styles
 from .vision import Description, GeminiVision, SegmentFrames, VisionProvider
 
 log = logging.getLogger("gl_video")
@@ -409,6 +409,7 @@ def handle_plan(job) -> None:
     job.progress(85, "Saving the plan", force=True)
 
     keep_audio = bool(settings.get("keep_natural_audio", True))
+    text_mode = styles.text_mode(style)
     reel_rows, decision_rows = [], []
     for i, r in enumerate(plan.reels):
         rid = str(uuid.uuid4())
@@ -418,7 +419,11 @@ def handle_plan(job) -> None:
             "aspect_ratio": project.get("aspect_ratio") or "9:16", "status": "planned",
             "duration_s": r.duration_s,
             "settings": {"hook_text": r.hook_text, "cta_text": r.cta_text,
-                         "show_text": False,  # captions/branding stay optional in v1
+                         # A style with a recipe writes the reel's words, so show them;
+                         # older presets keep text optional, as before.
+                         "show_text": text_mode != "none" and styles.has_recipe(style),
+                         "text_mode": text_mode,
+                         "post_caption": r.post_caption, "hashtags": r.hashtags,
                          "notes": r.notes, "style": style["name"] if style else None},
         })
         for j, sh in enumerate(r.shots):
@@ -428,7 +433,7 @@ def handle_plan(job) -> None:
                 "audio": {"keep": keep_audio, "gain": 1.0},
                 "transition": {"type": "cut"},
                 "enhance": sh.enhance,
-                "text_overlay": {"role": sh.role},
+                "text_overlay": {"role": sh.role, "beat": sh.beat, "text": sh.text},
             })
 
     # A new plan replaces the old one (the user asked for it), made videos too.

@@ -12,7 +12,7 @@ import tempfile
 import zipfile
 from datetime import datetime, timezone
 
-from . import brand, captions, editor, look, music, orient, planner, render
+from . import brand, captions, editor, look, music, orient, planner, render, styles
 from .media import MediaError
 
 log = logging.getLogger("gl_video")
@@ -62,12 +62,13 @@ def handle_render(job) -> None:
         "transcript,transcribed_at,upright_turn",
     )}
     settings = reel.get("settings") or {}
-    preset = (supa.select_one("video_style_presets", {"id": project["style_preset_id"]})
-              if project.get("style_preset_id") else None)
+    preset = style_for(supa, project, settings)
+    recipe = styles.recipe(preset) if styles.has_recipe(preset) else None
     reel_look = look.resolve_look(preset, settings.get("look"))
     track, beat_sync, volume = _music_for(supa, project, settings)
-    cap_on, cap_style = _captions_for(project, settings)
+    cap_on, cap_style = _captions_for(project, settings, recipe)
     show_text = bool(settings.get("show_text"))
+    story = show_text and settings.get("text_mode") == "story"
     hook = (settings.get("hook_text") or "").strip() if show_text else ""
     cta = (settings.get("cta_text") or "").strip() if show_text else ""
 
@@ -94,10 +95,15 @@ def handle_render(job) -> None:
             crop = render.track_subject(track_src, start, end - start, rotation)
             supa.update("video_edit_decisions", {"id": d["id"]}, {"crop": crop})
         text, pos = None, "top"
-        if i == 0 and hook:
+        own = str((d.get("text_overlay") or {}).get("text") or "").strip() if story else ""
+        if own:
+            text = own  # the style's line for this beat
+        elif i == 0 and hook:
             text = hook
         elif i == len(decisions) - 1 and cta:
             text, pos = cta, "bottom"
+        if story and i == len(decisions) - 1 and cta and not own:
+            pos = "bottom"
         meta = a.get("metadata") or {}
         src_w, src_h = orient.display_size(int(a.get("width") or 1920), int(a.get("height") or 1080), rotation)
         shots.append(render.Shot(
@@ -124,6 +130,12 @@ def handle_render(job) -> None:
 
     with tempfile.TemporaryDirectory() as tmp:
         reel_brand = _brand_for(supa, project, settings, tmp)
+        if recipe and recipe["font"] and (reel_brand is None or reel_brand.font == "classic"):
+            # The style's font, unless the client's brand kit has its own.
+            if reel_brand is None:
+                reel_brand = brand.Brand(font=recipe["font"])
+            else:
+                reel_brand.font = recipe["font"]
         out = os.path.join(tmp, "reel.mp4")
         duration = render.render_reel(
             shots, reel.get("aspect_ratio") or "9:16", out,
@@ -200,12 +212,25 @@ def _brand_for(supa, project: dict, settings: dict, tmp: str) -> brand.Brand | N
     return brand.resolve_brand(kit, logo)
 
 
-def _captions_for(project: dict, settings: dict) -> tuple[bool, str]:
-    """The reel's own captions choice (settings.captions), else the project's."""
+def _captions_for(project: dict, settings: dict, recipe: dict | None = None) -> tuple[bool, str]:
+    """The reel's own captions choice (settings.captions), else the style's
+    recipe (a style that uses captions turns them on), else the project's."""
     own = settings.get("captions") if isinstance(settings.get("captions"), dict) else {}
-    on = bool(own.get("enabled", project.get("captions", False)))
-    style = own.get("style") or project.get("caption_style") or "bold"
+    from_style = (recipe or {}).get("caption_style")
+    on = bool(own.get("enabled", True if from_style else project.get("captions", False)))
+    style = own.get("style") or from_style or project.get("caption_style") or "bold"
     return on, style if style in captions.STYLES else "bold"
+
+
+def style_for(supa, project: dict, settings: dict) -> dict | None:
+    """The reel's own style (settings.style_id), else the project's."""
+    sid = settings.get("style_id") or project.get("style_preset_id")
+    if not sid:
+        return None
+    p = supa.select_one("video_style_presets", {"id": sid})
+    if p and p.get("name") == "Let AI choose":
+        return None
+    return p
 
 
 def _transcripts(job, assets: dict[str, dict], decisions: list[dict]) -> dict[str, dict]:
@@ -382,10 +407,21 @@ def handle_edit(job) -> None:
     reel = supa.select_one("video_reels", {"id": job.row["reel_id"]})
     if not reel:
         return
-    instruction = str((job.row.get("payload") or {}).get("instruction") or "").strip()
+    payload = job.row.get("payload") or {}
+    instruction = str(payload.get("instruction") or "").strip()
+    project = supa.select_one("video_projects", {"id": reel["project_id"]})
+    new_style = None
+    if payload.get("style_id"):
+        # "Use this style for this reel": rebuild it to the style's recipe.
+        new_style = supa.select_one("video_style_presets", {"id": payload["style_id"]})
+        if not new_style:
+            raise MediaError("That style no longer exists. Pick another one.")
+        instruction = (f"Restyle this reel as \"{new_style['name']}\": rebuild it to that style's story beats, "
+                       "pace and hook formula, and rewrite the opening line, every shot's on-screen text, the "
+                       "call to action and the post caption to match it. Keep the strongest footage. "
+                       + instruction).strip()
     if not instruction:
         return
-    project = supa.select_one("video_projects", {"id": reel["project_id"]})
     llm = pipeline.PLAN_LLM_FACTORY()
     job.progress(10, "Reading your request", force=True)
 
@@ -417,12 +453,11 @@ def handle_edit(job) -> None:
 
     settings_row = supa.select_one("video_client_settings", {"client_id": project["client_id"]}) or {}
     job.progress(30, "Re-cutting the reel", force=True)
-    preset = (supa.select_one("video_style_presets", {"id": project["style_preset_id"]})
-              if project.get("style_preset_id") else None)
-    current_look = look.resolve_look(preset, (reel.get("settings") or {}).get("look"))
+    preset = new_style or style_for(supa, project, reel.get("settings") or {})
+    current_look = look.resolve_look(preset, None if new_style else (reel.get("settings") or {}).get("look"))
     result = editor.edit_reel(llm, reel, current, segs, cands, instruction,
                               keep_audio=bool(settings_row.get("keep_natural_audio", True)),
-                              current_look=current_look)
+                              current_look=current_look, style=preset)
 
     latest = supa.select_one("video_reels", {"id": reel["id"]}, "version")
     if not latest or latest["version"] != reel["version"]:
@@ -448,7 +483,13 @@ def handle_edit(job) -> None:
 
     settings = dict(reel.get("settings") or {})
     settings.update({"hook_text": result.hook_text, "cta_text": result.cta_text,
+                     "post_caption": result.post_caption, "hashtags": result.hashtags or [],
                      "last_instruction": instruction, "last_edit_summary": result.summary})
+    if new_style:
+        mode = styles.text_mode(new_style)
+        settings.update({"style_id": new_style["id"], "style": new_style["name"], "text_mode": mode,
+                         "show_text": mode != "none" and styles.has_recipe(new_style)})
+        settings.pop("look", None)  # the new style's look, not the old reel's tweaks
     if result.grade or result.transition:
         override = dict(settings.get("look") or {})
         if result.grade:

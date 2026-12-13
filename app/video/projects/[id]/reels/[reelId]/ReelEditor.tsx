@@ -25,6 +25,7 @@ import {
   fixCaptions,
   moveShot,
   remakeReel,
+  restyleReel,
   removeShot,
   replaceShot,
   saveReelBranding,
@@ -34,6 +35,7 @@ import {
   trimShot,
   updateShot,
 } from "../../../../actions";
+import PostCaption from "../../../../_components/PostCaption";
 import TurnedVideo from "../../../../_components/TurnedVideo";
 import { Pill, inputCls, primaryBtn, secondaryBtn } from "../../../../_components/ui";
 import { useDraft } from "../../../../_components/useDraft";
@@ -45,6 +47,11 @@ type Job = { kind: string; status: string; progress: number; message: string | n
 
 type Alt = SegmentView & { usedIn: string | null };
 type BrandingChoice = { projectEnabled: boolean; hasKit: boolean; clientId: number };
+type StyleChoices = {
+  current: string | null;
+  projectStyleId: string | null;
+  options: { id: string; name: string; writesStory: boolean; trend: boolean }[];
+};
 
 type Props = {
   projectId: string;
@@ -53,6 +60,7 @@ type Props = {
   reelIndex: number;
   alternatives: Alt[];
   styleLook: { name: string; grade: Grade; transition: Transition };
+  styles: StyleChoices;
   music: MusicChoices;
   projectCaptions: { enabled: boolean; style: CaptionStyle };
   branding: BrandingChoice;
@@ -208,6 +216,8 @@ export default function ReelEditor(props: Props) {
         </div>
       </div>
 
+      <StylePanel reel={reel} styles={props.styles} busy={busy} run={run} />
+      <PostCaption caption={reel.settings.post_caption} hashtags={reel.settings.hashtags} />
       <LookPanel reel={reel} styleLook={props.styleLook} busy={busy} run={run} />
       <MusicPanel reel={reel} music={props.music} busy={busy} run={run} />
       <CaptionsPanel reel={reel} project={props.projectCaptions} busy={busy} run={run} />
@@ -735,6 +745,46 @@ function SoundPanel({ shot: s, busy, run, close }: { shot: ShotView; busy: boole
           Cancel
         </button>
       </div>
+    </div>
+  );
+}
+
+// Give this reel its own style: the AI rebuilds its story and words in that
+// style and the reel is made again. Locked shots stay as they are.
+function StylePanel({ reel, styles, busy, run }: { reel: ReelView; styles: StyleChoices; busy: boolean; run: Run }) {
+  const select = "rounded-lg border border-zinc-200 bg-white px-2 py-1.5 text-sm disabled:opacity-50";
+  return (
+    <div className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-2xl border border-zinc-200 bg-white px-5 py-4">
+      <span className="text-base font-semibold">Style</span>
+      <select
+        className={select}
+        disabled={busy}
+        value={styles.current ?? ""}
+        onChange={(e) => {
+          const id = e.target.value;
+          if (!id || id === styles.current) return;
+          const name = styles.options.find((o) => o.id === id)?.name ?? "this style";
+          if (!confirm(`Rebuild this reel as "${name}"? The AI rewrites its story, on-screen text and post caption, then makes it again. Locked shots stay.`)) {
+            e.target.value = styles.current ?? "";
+            return;
+          }
+          run(() => restyleReel(reel.id, id));
+        }}
+      >
+        {!styles.current && <option value="">Let AI choose</option>}
+        {styles.options.map((o) => (
+          <option key={o.id} value={o.id}>
+            {o.name}
+            {o.id === styles.projectStyleId ? " (project)" : ""}
+            {o.trend ? " · trend" : ""}
+          </option>
+        ))}
+      </select>
+      <span className="text-xs text-zinc-500">
+        {styles.options.find((o) => o.id === styles.current)?.writesStory
+          ? "This style writes the hook, on-screen story and post caption."
+          : "Pick a trend style to have the AI write the hook, story and caption."}
+      </span>
     </div>
   );
 }
