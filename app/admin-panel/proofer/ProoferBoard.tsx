@@ -1321,11 +1321,63 @@ export default function ProoferBoard({
     }));
   }
 
+  // ── Media auto-save ─────────────────────────────────────────────────────────
+  // Media used to reach the database only when a status dot was clicked, so
+  // images uploaded and then left (or lost to a refresh on another device)
+  // never made it onto the post. Any user change to a slot's media now marks it
+  // dirty, and ~1.5s after the last change the whole draft is saved. The draft
+  // stays in state so typing carries on; the status dots still save as before.
+  // Locked (scheduled/approved) posts are never auto-saved.
+  const [mediaDirty, setMediaDirty] = useState<
+    Record<string, { dateKey: string; platform: ProoferPlatform }>
+  >({});
+  function markMediaDirty(dateKey: string, platform: ProoferPlatform) {
+    const key = postKey(dateKey, platform);
+    setMediaDirty((prev) => ({ ...prev, [key]: { dateKey, platform } }));
+  }
+  useEffect(() => {
+    const entries = Object.entries(mediaDirty);
+    if (entries.length === 0 || !clientId) return;
+    const timer = setTimeout(() => {
+      setMediaDirty({});
+      for (const [key, { dateKey, platform }] of entries) {
+        const draft = (draftsRef.current as Record<string, Draft>)[key];
+        if (!draft) continue;
+        const saved = postsByKey.get(key);
+        const status =
+          optimisticStatus[key] ?? (saved?.status && saved.status !== "none" ? saved.status : "none");
+        if (status === "proofed" || status === "approved") continue;
+        saveProoferPostAction(
+          clientId,
+          dateKey,
+          platform,
+          draft.caption,
+          draft.mediaUrls,
+          draft.pillarId,
+          draft.linkedIdeaId,
+          draft.linkedIdeaKind,
+          draft.publishTime,
+          draft.publishTargets
+        ).catch((err) => {
+          notify(
+            err instanceof Error
+              ? `Couldn't auto-save media: ${err.message}`
+              : "Couldn't auto-save media.",
+            "error"
+          );
+        });
+      }
+    }, 1500);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mediaDirty, clientId]);
+
   function addMediaUrl(
     dateKey: string,
     platform: ProoferPlatform,
     url: string
   ) {
+    markMediaDirty(dateKey, platform);
     // Append against the latest state (not this render's `drafts`): multi-file
     // uploads and multi-image pastes call this several times from one async
     // loop, and a stale snapshot would keep only the last URL.
@@ -1387,6 +1439,7 @@ export default function ProoferBoard({
     const next = current.mediaUrls.slice();
     next.splice(index, 1);
     updateDraft(dateKey, platform, { mediaUrls: next });
+    markMediaDirty(dateKey, platform);
   }
 
   function moveMedia(
@@ -1401,6 +1454,7 @@ export default function ProoferBoard({
     if (target < 0 || target >= next.length) return;
     [next[index], next[target]] = [next[target], next[index]];
     updateDraft(dateKey, platform, { mediaUrls: next });
+    markMediaDirty(dateKey, platform);
   }
 
   function navigate(nextClientId: string, nextMonth: string) {
