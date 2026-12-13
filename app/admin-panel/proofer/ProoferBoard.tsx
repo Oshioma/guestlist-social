@@ -4313,6 +4313,42 @@ export default function ProoferBoard({
                         );
                       })()}
 
+                      {(() => {
+                        // An Instagram Story is one image or video with no
+                        // caption, so meta-publish sends only the FIRST item
+                        // there and drops the caption. Warn before that
+                        // happens (a 7-image carousel once went out as a
+                        // single Story because the format was left on Story).
+                        if (activePlatform !== "instagram_story") return null;
+                        if (!draft.publishTargets.includes("instagram")) return null;
+                        const items = Array.from(
+                          new Set(draft.mediaUrls.filter((u) => u.trim() !== ""))
+                        );
+                        const multi = items.length > 1;
+                        const hasCaption = draft.caption.trim() !== "";
+                        if (!multi && !hasCaption) return null;
+                        return (
+                          <div
+                            role="status"
+                            style={{
+                              padding: "8px 10px",
+                              borderRadius: 8,
+                              border: "1px solid #fde68a",
+                              background: "#fffbeb",
+                              color: "#92400e",
+                              fontSize: 12.5,
+                              lineHeight: 1.45,
+                            }}
+                          >
+                            ⚠️ This post is set to Instagram <strong>Story</strong>.{" "}
+                            {multi
+                              ? `A Story posts only the first of these ${items.length} items${hasCaption ? ", with no caption" : ""}.`
+                              : "A Story posts with no caption."}{" "}
+                            To post it to the grid, switch the Instagram format to Feed.
+                          </div>
+                        );
+                      })()}
+
                       {/* Single row of media buttons */}
                       <div
                         className={isNarrow ? "mobile-strip" : undefined}
