@@ -6,6 +6,7 @@ import {
   fetchInstagramLoginProfile,
   metaServiceClient,
 } from "../../../admin-panel/lib/meta-auth";
+import { resolveAttachTarget } from "../../../admin-panel/lib/meta-attach";
 
 // Reaches an external service (OAuth token exchange); the platform default is not a
 // safe assumption for it.
@@ -93,11 +94,17 @@ export async function GET(req: Request) {
       ? new Date(Date.now() + longLived.expiresIn * 1000).toISOString()
       : null;
 
+    // Already connected to another account in this team? Refresh that one
+    // rather than leaving a duplicate blank "New account" behind.
+    const targetClientId = await resolveAttachTarget(clientIdNum, [
+      { platform: "instagram", accountId: profile.id },
+    ]);
+
     const { error: upsertErr } = await admin
       .from("connected_meta_accounts")
       .upsert(
         {
-          client_id: clientIdNum,
+          client_id: targetClientId,
           platform: "instagram",
           account_id: profile.id,
           account_name: profile.username,
