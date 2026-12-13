@@ -33,6 +33,7 @@ import numpy as np
 from . import brand as brands
 from . import captions as caps
 from . import look as looks
+from . import orient
 from .brand import Brand
 from .look import Look
 from .media import MediaError, _ffmpeg_has_filter, _tonemap_chain
@@ -66,6 +67,7 @@ class Shot:
     text_pos: str = "top"    # top | bottom
     tail_s: float = 0.0      # footage available after end_s (lets a crossfade keep the cut point)
     asset_id: str = ""       # which footage file (for captions)
+    rotation: int = 0        # turn the picture this far clockwise first (sideways camera)
 
     @property
     def duration(self) -> float:
@@ -107,7 +109,8 @@ def _faces(bgr: np.ndarray) -> list[tuple[float, float, float]]:
     return out
 
 
-def _sample_frames(src: str, start: float, dur: float, n: int = 6, width: int = 320) -> list[np.ndarray]:
+def _sample_frames(src: str, start: float, dur: float, n: int = 6, width: int = 320,
+                   rotation: int = 0) -> list[np.ndarray]:
     """n evenly spaced frames (BGR) from [start, start+dur)."""
     frames = []
     for i in range(n):
@@ -123,7 +126,8 @@ def _sample_frames(src: str, start: float, dur: float, n: int = 6, width: int = 
         h = len(data) // (width * 3)
         if h <= 0:
             continue
-        frames.append(np.frombuffer(data[: width * h * 3], np.uint8).reshape(h, width, 3))
+        frame = np.frombuffer(data[: width * h * 3], np.uint8).reshape(h, width, 3)
+        frames.append(orient.rotate_frame(frame, rotation))
     return frames
 
 
@@ -151,13 +155,14 @@ def _focus_point(frame: np.ndarray, prev: np.ndarray | None) -> tuple[float, flo
     return float((weight * xs).sum() / total / weight.shape[1]), float((weight * ys).sum() / total / weight.shape[0])
 
 
-def track_subject(src: str, start: float, dur: float) -> dict:
+def track_subject(src: str, start: float, dur: float, rotation: int = 0) -> dict:
     """Where to frame this shot: start and end focus points (0..1). Pure
     analysis; the result is stored on the edit decision so a person can
     adjust it later."""
-    frames = _sample_frames(src, start, dur)
+    rot = orient.normalise(rotation)
+    frames = _sample_frames(src, start, dur, rotation=rot)
     if not frames:
-        return {"cx0": 0.5, "cy0": 0.5, "cx1": 0.5, "cy1": 0.5, "auto": True}
+        return {"cx0": 0.5, "cy0": 0.5, "cx1": 0.5, "cy1": 0.5, "auto": True, "rot": rot}
     pts = []
     prev = None
     for f in frames:
@@ -174,7 +179,7 @@ def track_subject(src: str, start: float, dur: float) -> dict:
     a = 0.5 + (a - 0.5) * 0.85
     b = 0.5 + (b - 0.5) * 0.85
     return {"cx0": round(float(a[0]), 3), "cy0": round(float(a[1]), 3),
-            "cx1": round(float(b[0]), 3), "cy1": round(float(b[1]), 3), "auto": True}
+            "cx1": round(float(b[0]), 3), "cy1": round(float(b[1]), 3), "auto": True, "rot": rot}
 
 
 # ── Filters ────────────────────────────────────────────────────────────────
@@ -269,7 +274,8 @@ def _run(cmd: list[str], what: str) -> None:
 def _cut(shot: Shot, workdir: str, idx: int) -> str:
     """Cut (fast seek) + tone-map into a near-lossless intermediate."""
     raw = os.path.join(workdir, f"raw{idx}.mp4")
-    vf = (_tonemap_chain() if shot.is_hdr else "") + "format=yuv420p"
+    turn = orient.ffmpeg_filter(shot.rotation)
+    vf = (_tonemap_chain() if shot.is_hdr else "") + (f"{turn}," if turn else "") + "format=yuv420p"
     _run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-ss", f"{shot.start_s:.3f}", "-i", shot.src,
           "-t", f"{shot.duration:.3f}", "-map", "0:v:0", "-map", "0:a:0?", "-vf", vf,
           "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-c:a", "pcm_s16le",

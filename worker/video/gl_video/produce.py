@@ -12,7 +12,7 @@ import tempfile
 import zipfile
 from datetime import datetime, timezone
 
-from . import brand, captions, editor, look, music, planner, render
+from . import brand, captions, editor, look, music, orient, planner, render
 from .media import MediaError
 
 log = logging.getLogger("gl_video")
@@ -59,7 +59,7 @@ def handle_render(job) -> None:
     assets = {a["id"]: a for a in supa.select_many(
         "video_assets", {"id": f"in.({','.join(asset_ids)})"},
         "id,original_filename,storage_path,proxy_path,original_deleted_at,width,height,has_audio,metadata,duration_s,"
-        "transcript,transcribed_at",
+        "transcript,transcribed_at,rotation",
     )}
     settings = reel.get("settings") or {}
     preset = (supa.select_one("video_style_presets", {"id": project["style_preset_id"]})
@@ -85,11 +85,13 @@ def handle_render(job) -> None:
         if is_preview:
             from_preview.add(a.get("original_filename") or a["id"])
         start, end = float(d["src_start_s"]), float(d["src_end_s"])
+        rotation = orient.normalise(a.get("rotation"))
         crop = d.get("crop") or {}
-        if "cx0" not in crop:
+        stale = crop.get("auto") and orient.normalise(crop.get("rot")) != rotation
+        if "cx0" not in crop or stale:
             # Track on the preview: same framing as the original, much faster.
             track_src = supa.signed_url(DERIVED, a["proxy_path"]) if a.get("proxy_path") else src
-            crop = render.track_subject(track_src, start, end - start)
+            crop = render.track_subject(track_src, start, end - start, rotation)
             supa.update("video_edit_decisions", {"id": d["id"]}, {"crop": crop})
         text, pos = None, "top"
         if i == 0 and hook:
@@ -97,9 +99,9 @@ def handle_render(job) -> None:
         elif i == len(decisions) - 1 and cta:
             text, pos = cta, "bottom"
         meta = a.get("metadata") or {}
+        src_w, src_h = orient.display_size(int(a.get("width") or 1920), int(a.get("height") or 1080), rotation)
         shots.append(render.Shot(
-            src=src, start_s=start, end_s=end,
-            src_w=int(a.get("width") or 1920), src_h=int(a.get("height") or 1080),
+            src=src, start_s=start, end_s=end, src_w=src_w, src_h=src_h, rotation=rotation,
             is_hdr=bool(meta.get("is_hdr")) and not is_preview,  # previews are already SDR
             has_audio=bool(a.get("has_audio")),
             crop=crop, enhance=d.get("enhance") or {}, audio=d.get("audio") or {},

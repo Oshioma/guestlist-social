@@ -29,6 +29,20 @@ large video.
 | `purge_original` | Deletes an original after its 90-day retention, unless someone pressed "Keep 90 more days". |
 | `music` | When a track is added to the Music library (or retried). Reads its length, tempo and beat times (numpy: spectral-flux onsets, autocorrelation tempo, dynamic-programming beat tracker) and where the music gets going after a quiet intro. A track with no steady beat can still be used, just not cut to the beat. |
 | `transcribe` | After analysis, for each file with sound. faster-whisper (`VIDEO_WHISPER_MODEL`, default `small`, baked into the image) writes the speech with word timings onto the file (`video_assets.transcript`). If a reel with captions is made before this has run, the render transcribes the file itself, once. |
+| `orient` | Someone pressed **Rotate** on a file (payload `rotation`), or the file was analysed before orientation was checked (no payload: detect). Saves the rotation, turns the thumbnails, resets automatic framing and re-makes reels that use the file. |
+
+### Which way is up
+
+Cameras such as Canon and Sony write no rotation flag when held vertically, so
+the file is landscape and the picture is sideways (phones do write one, and
+it's honoured on ingest). Analysis checks a few frames: faces settle it when
+there are any (YuNet only finds upright faces, so all four turns are tried);
+otherwise Gemini says which edge is the real top and a clear majority wins.
+When unsure it leaves the file alone. The result (`video_assets.rotation`,
+degrees clockwise) is used for descriptions, thumbnails, framing and the
+render. **Rotate** on a footage card overrides it (`orient` job: thumbnails
+turned, auto framing reset, reels using the file re-made). Files analysed
+before this existed are checked once by the migration's backfill.
 
 ### Branding
 

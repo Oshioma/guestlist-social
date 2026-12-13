@@ -12,7 +12,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
-from . import analysis, matcher, planner
+from . import analysis, matcher, orient, planner
 from .vision import Description, GeminiVision, SegmentFrames, VisionProvider
 
 log = logging.getLogger("gl_video")
@@ -69,11 +69,13 @@ def _client_context(supa, client_id) -> dict:
     }
 
 
-def _clip_bytes(src: str, start: float, end: float) -> bytes:
+def _clip_bytes(src: str, start: float, end: float, rotation: int = 0) -> bytes:
+    turn = orient.ffmpeg_filter(rotation)
+    vf = f"{turn},scale=-2:360" if turn else "scale=-2:360"
     with tempfile.NamedTemporaryFile(suffix=".mp4") as tmp:
         subprocess.run(
             ["ffmpeg", "-nostdin", "-y", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{min(8.0, end - start):.3f}",
-             "-i", src, "-vf", "scale=-2:360", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "32",
+             "-i", src, "-vf", vf, "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "32",
              "-movflags", "+faststart", tmp.name],
             check=True, capture_output=True,
         )
@@ -110,6 +112,17 @@ def handle_analyse(job) -> None:
         times = [t for s in segs for t in analysis.keyframe_times(s)]
         frames = analysis.grab_keyframes(src, times)
 
+        # Camera turned on its side? Turn the frames upright before anyone
+        # (vision model, thumbnails, similarity) looks at them.
+        manual = asset.get("rotation_source") == "manual"
+        if manual:
+            rotation = orient.normalise(asset.get("rotation"))
+        else:
+            job.progress(47, "Checking which way is up", force=True)
+            rotation = _detect_rotation(vision, segs, frames)
+        if rotation:
+            frames = {t: orient.rotate_frame(f, rotation) for t, f in frames.items()}
+
         # Only send footage worth describing to the vision model.
         candidates = [i for i, s in enumerate(segs) if s.usable and s.duration >= 0.8][:MAX_DESCRIBE]
         batches = [candidates[i:i + BATCH] for i in range(0, len(candidates), BATCH)]
@@ -134,7 +147,7 @@ def handle_analyse(job) -> None:
         # Second look (temporal) for the ambiguous ones.
         unsure = [i for i in candidates if ids[i] in descs and descs[ids[i]].confidence < CLIP_CONFIDENCE]
         for i in unsure[:MAX_CLIP_RECHECK]:
-            d = vision.describe_clip(ids[i], _clip_bytes(src, segs[i].start_s, segs[i].end_s), ctx)
+            d = vision.describe_clip(ids[i], _clip_bytes(src, segs[i].start_s, segs[i].end_s, rotation), ctx)
             if d:
                 descs[ids[i]] = d
         job.progress(88, "Saving analysis", force=True)
@@ -192,12 +205,102 @@ def handle_analyse(job) -> None:
         "described": len(descs), "clip_rechecks": min(len(unsure), MAX_CLIP_RECHECK),
         "vision_usage": dict(getattr(vision, "usage", {})), "at": now_iso(),
     }
+    _turn_asset_thumbnail(supa, asset, rotation)
     supa.update("video_assets", {"id": asset["id"]}, {
+        "rotation": rotation, "rotation_source": "manual" if manual else "auto",
         "analysed_at": now_iso(),
         "categories": [c for c, _ in cats.most_common(5)],
         "ai_summary": " ".join(r["description"].split(". ")[0] + "." for r in best)[:600] or None,
         "metadata": meta,
     })
+
+
+def _detect_rotation(vision, segs, frames: dict) -> int:
+    """Up to 4 frames spread over the usable footage → rotation (0 when unsure)."""
+    from .render import _faces
+
+    mids = [analysis.keyframe_times(s)[1] for s in segs if s.usable] or \
+           [analysis.keyframe_times(s)[1] for s in segs]
+    if len(mids) > 4:
+        mids = [mids[round(i * (len(mids) - 1) / 3)] for i in range(4)]
+    picked = [frames[t] for t in mids if t in frames]
+    try:
+        return orient.detect(picked, vision, detect_faces=_faces)
+    except Exception as err:  # noqa: BLE001 — orientation is a nicety; never fail the analysis
+        log.warning("couldn't check orientation: %s", err)
+        return 0
+
+
+def _turn_asset_thumbnail(supa, asset: dict, rotation: int) -> None:
+    """The file's thumbnail is always kept turned by its saved rotation."""
+    delta = (orient.normalise(rotation) - orient.normalise(asset.get("rotation"))) % 360
+    if delta and asset.get("thumbnail_path"):
+        _turn_jpeg(supa, asset["thumbnail_path"], delta)
+
+
+def _turn_jpeg(supa, path: str, delta: int) -> None:
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".jpg") as tmp:
+            supa.download(DERIVED, path, tmp.name)
+            with open(tmp.name, "rb") as fh:
+                data = fh.read()
+        supa.upload_bytes(DERIVED, path, orient.rotate_jpeg(data, delta), "image/jpeg")
+    except Exception as err:  # noqa: BLE001 — a sideways thumbnail isn't worth failing for
+        log.warning("couldn't turn thumbnail %s: %s", path, err)
+
+
+# ── orient (one file): fix which way is up, after the fact ────────────────
+
+
+def handle_orient(job) -> None:
+    """Set a file's rotation: from the payload (someone pressed Rotate) or
+    detected (files analysed before detection existed). Turns its thumbnails,
+    clears the auto framing worked out sideways, and re-makes reels using it."""
+    supa = job.supa
+    asset = supa.select_one("video_assets", {"id": job.row["asset_id"]})
+    if not asset:
+        return
+    payload = job.row.get("payload") or {}
+    old = orient.normalise(asset.get("rotation"))
+    if "rotation" in payload:
+        rotation, source = orient.normalise(payload["rotation"]), "manual"
+    else:
+        if asset.get("rotation_source") or not asset.get("proxy_path"):
+            return  # already decided (or nothing to look at)
+        job.progress(10, "Checking which way is up", force=True)
+        duration = float(asset.get("duration_s") or 0)
+        times = [round(duration * f, 2) for f in (0.15, 0.4, 0.65, 0.9)] if duration > 0 else [0.0]
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "proxy.mp4")
+            supa.download(DERIVED, asset["proxy_path"], src)
+            frames = analysis.grab_keyframes(src, times)
+        from .render import _faces
+
+        rotation = orient.detect(list(frames.values()), VISION_FACTORY(), detect_faces=_faces)
+        source = "auto"
+
+    delta = (rotation - old) % 360
+    supa.update("video_assets", {"id": asset["id"]}, {"rotation": rotation, "rotation_source": source})
+    if not delta:
+        return
+
+    job.progress(40, "Turning thumbnails", force=True)
+    paths = [asset.get("thumbnail_path")] + [s.get("thumbnail_path") for s in supa.select_many(
+        "video_segments", {"asset_id": f"eq.{asset['id']}"}, "id,thumbnail_path")]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(lambda p: _turn_jpeg(supa, p, delta), [p for p in paths if p]))
+
+    # Framing worked out on the sideways picture no longer fits.
+    decisions = supa.select_many("video_edit_decisions", {"asset_id": f"eq.{asset['id']}"}, "id,reel_id,crop")
+    for d in decisions:
+        if d.get("crop"):
+            supa.update("video_edit_decisions", {"id": d["id"]}, {"crop": {}})
+    job.progress(80, "Re-making reels that use this file", force=True)
+    for reel_id in sorted({d["reel_id"] for d in decisions}):
+        reel = supa.select_one("video_reels", {"id": reel_id}, "id,version")
+        if reel:
+            supa.update("video_reels", {"id": reel_id}, {"version": int(reel["version"]) + 1})
+            supa.rpc("video_enqueue_render", {"p_reel": reel_id})
 
 
 # ── match (one project) ───────────────────────────────────────────────────
