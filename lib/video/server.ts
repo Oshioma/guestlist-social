@@ -339,7 +339,7 @@ export async function listProjectSegments(
       score_interest: s.score_interest,
       thumbnail_url: s.thumbnail_path ? urlBy.get(s.thumbnail_path) ?? null : null,
       preview_url: a?.preview_url ?? null,
-      rotation: a?.rotation ?? 0,
+      rotation: a?.upright_turn ?? 0,
       match: m
         ? {
             relevance: Number(m.score_relevance ?? 0),
@@ -493,9 +493,9 @@ export async function listProjectReels(
       audio: (d.audio ?? {}) as ShotView["audio"],
       asset_duration_s: asset?.duration_s != null ? Number(asset.duration_s) : null,
       // Sideways footage is framed and shown upright: swap the sides.
-      src_w: (asset?.rotation ?? 0) % 180 ? asset?.height ?? null : asset?.width ?? null,
-      src_h: (asset?.rotation ?? 0) % 180 ? asset?.width ?? null : asset?.height ?? null,
-      rotation: asset?.rotation ?? 0,
+      src_w: (asset?.upright_turn ?? 0) % 180 ? asset?.height ?? null : asset?.width ?? null,
+      src_h: (asset?.upright_turn ?? 0) % 180 ? asset?.width ?? null : asset?.height ?? null,
+      rotation: asset?.upright_turn ?? 0,
       has_audio: Boolean(asset?.has_audio),
     });
     shotsBy.set(d.reel_id, list);

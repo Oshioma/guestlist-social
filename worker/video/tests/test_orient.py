@@ -140,7 +140,7 @@ def test_analyse_turns_sideways_footage_upright(clip, tmp_path, monkeypatch):
                         "attempts": 1, "max_attempts": 3})
     assert supa.t["video_jobs"]["j1"]["status"] == "done", supa.t["video_jobs"]["j1"]
     a = supa.t["video_assets"]["a1"]
-    assert (a["rotation"], a["rotation_source"]) == (90, "auto")
+    assert (a["upright_turn"], a["rotation_source"]) == (90, "auto")
     assert vis.shapes and all(h > w for h, w in vis.shapes)  # the model saw it upright
     seg_thumb = next(s["thumbnail_path"] for s in supa.t["video_segments"].values())
     h, w = cv2.imdecode(np.frombuffer(supa.uploads[seg_thumb], np.uint8), cv2.IMREAD_COLOR).shape[:2]
@@ -156,11 +156,11 @@ def test_manual_rotation_is_kept_on_reanalysis(clip, monkeypatch):
     supa.files["7/p1/a1/proxy.mp4"] = clip
     supa.t["video_assets"]["a1"] = {"id": "a1", "client_id": 7, "project_id": "p1", "duration_s": 8,
                                     "has_audio": False, "proxy_path": "7/p1/a1/proxy.mp4", "metadata": {},
-                                    "status": "ready", "rotation": 0, "rotation_source": "manual"}
+                                    "status": "ready", "upright_turn": 0, "rotation_source": "manual"}
     supa.t["video_jobs"]["j1"] = {"id": "j1"}
     jobs.run_one(supa, {"id": "j1", "kind": "analyse", "asset_id": "a1", "attempts": 1, "max_attempts": 3})
     a = supa.t["video_assets"]["a1"]
-    assert (a["rotation"], a["rotation_source"]) == (0, "manual")
+    assert (a["upright_turn"], a["rotation_source"]) == (0, "manual")
     assert all(w > h for h, w in vis.shapes)
 
 
@@ -197,14 +197,14 @@ def test_rotate_pressed_turns_thumbnails_and_remakes_reels(tmp_path):
         p.write_bytes(thumb_jpeg())
         supa.files[f"x/{name}.jpg"] = str(p)
     supa.t["video_assets"]["a1"] = {"id": "a1", "client_id": 7, "thumbnail_path": "x/thumb.jpg",
-                                    "rotation": 0, "rotation_source": "auto", "proxy_path": "x/proxy.mp4"}
+                                    "upright_turn": 0, "rotation_source": "auto", "proxy_path": "x/proxy.mp4"}
     supa.t["video_segments"]["s1"] = {"id": "s1", "asset_id": "a1", "thumbnail_path": "x/s1.jpg"}
     supa.t["video_jobs"]["j"] = {"id": "j"}
     jobs.run_one(supa, {"id": "j", "kind": "orient", "asset_id": "a1", "attempts": 1, "max_attempts": 3,
                         "payload": {"rotation": 270}})
     assert supa.t["video_jobs"]["j"]["status"] == "done", supa.t["video_jobs"]["j"]
     a = supa.t["video_assets"]["a1"]
-    assert (a["rotation"], a["rotation_source"]) == (270, "manual")
+    assert (a["upright_turn"], a["rotation_source"]) == (270, "manual")
     for path in ("x/thumb.jpg", "x/s1.jpg"):
         h, w = cv2.imdecode(np.frombuffer(supa.uploads[path], np.uint8), cv2.IMREAD_COLOR).shape[:2]
         assert h > w, path
@@ -215,7 +215,7 @@ def test_rotate_pressed_turns_thumbnails_and_remakes_reels(tmp_path):
 
 def test_rotate_to_same_value_changes_nothing():
     supa = OrientSupa()
-    supa.t["video_assets"]["a1"] = {"id": "a1", "client_id": 7, "rotation": 90, "rotation_source": "auto"}
+    supa.t["video_assets"]["a1"] = {"id": "a1", "client_id": 7, "upright_turn": 90, "rotation_source": "auto"}
     supa.t["video_jobs"]["j"] = {"id": "j"}
     jobs.run_one(supa, {"id": "j", "kind": "orient", "asset_id": "a1", "attempts": 1, "max_attempts": 3,
                         "payload": {"rotation": 90}})
@@ -255,3 +255,26 @@ def test_track_subject_on_turned_frames(tmp_path):
     assert (flat["rot"], c["rot"]) == (0, 90)
     # Turned clockwise: the left→right axis becomes top→bottom.
     assert abs(c["cy0"] - flat["cx0"]) < 0.03 and abs(c["cx0"] - (1 - flat["cy0"])) < 0.03, (flat, c)
+
+
+class UprightVision(SidewaysVision):
+    def orientation(self, jpegs):
+        return [{"image": i, "up": "top", "confidence": 0.9} for i in range(len(jpegs))]
+
+
+def test_phone_rotation_flag_is_not_a_turn(clip, monkeypatch):
+    # `rotation` is the file's own flag, already applied to the preview on
+    # ingest: it must not turn the picture again.
+    supa = FakeSupa()
+    vis = UprightVision()
+    monkeypatch.setattr(pipeline, "VISION_FACTORY", lambda: vis)
+    monkeypatch.setattr(render, "_faces", lambda f: [])
+    supa.files["7/p1/a1/proxy.mp4"] = clip
+    supa.t["video_assets"]["a1"] = {"id": "a1", "client_id": 7, "project_id": "p1", "duration_s": 8,
+                                    "has_audio": False, "proxy_path": "7/p1/a1/proxy.mp4", "metadata": {},
+                                    "status": "ready", "rotation": 90}
+    supa.t["video_jobs"]["j1"] = {"id": "j1"}
+    jobs.run_one(supa, {"id": "j1", "kind": "analyse", "asset_id": "a1", "attempts": 1, "max_attempts": 3})
+    a = supa.t["video_assets"]["a1"]
+    assert (a["upright_turn"], a["rotation"]) == (0, 90)
+    assert all(w > h for h, w in vis.shapes)

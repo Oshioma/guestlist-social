@@ -23,19 +23,23 @@ begin
 
   -- Worker finished: rotation saved, next press starts from it.
   update public.video_jobs set status = 'done' where kind = 'orient' and asset_id = a;
-  update public.video_assets set rotation = 180, rotation_source = 'manual' where id = a;
+  update public.video_assets set upright_turn = 180, rotation_source = 'manual' where id = a;
   assert public.video_rotate_asset(a) = 270;
   update public.video_jobs set status = 'done' where kind = 'orient' and asset_id = a;
-  update public.video_assets set rotation = 270 where id = a;
+  update public.video_assets set upright_turn = 270 where id = a;
   assert public.video_rotate_asset(a) = 0, 'wraps round';
 
   assert public.video_rotate_asset('ffffffff-0000-0000-0000-00000000dead') is null, 'unknown file';
   assert not has_function_privilege('authenticated', 'public.video_rotate_asset(uuid)', 'execute');
 
   begin
-    update public.video_assets set rotation = 45 where id = a;
-    raise exception 'bad rotation accepted';
+    update public.video_assets set upright_turn = 45 where id = a;
+    raise exception 'bad turn accepted';
   exception when check_violation then null;
   end;
+  -- The file's own flag (phones) is separate and unconstrained, and doesn't
+  -- count as a turn.
+  update public.video_assets set rotation = -90 where id = a;
+  assert (select upright_turn from public.video_assets where id = a) = 270;
 end $$;
 rollback;

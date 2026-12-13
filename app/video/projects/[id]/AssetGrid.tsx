@@ -151,7 +151,7 @@ export default function AssetGrid({
         >
           <div className="w-full max-w-4xl" onClick={(e) => e.stopPropagation()}>
             <TurnedVideo
-              rotation={preview.rotation}
+              rotation={preview.upright_turn}
               src={preview.preview_url}
               controls
               autoPlay
