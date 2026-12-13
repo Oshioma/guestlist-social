@@ -11,6 +11,7 @@ import {
   type Aspect,
   type ClientVideoSettings,
   type StylePreset,
+  hasRecipe,
   type VideoProject,
 } from "@/lib/video/types";
 import { createVideoProject, updateVideoProject } from "../actions";
@@ -401,6 +402,7 @@ export default function ProjectForm({
 
         <div className="space-y-2">
           <span className="text-sm font-medium">Style</span>
+          <p className="text-xs text-zinc-500">Changing the style after reels are planned re-plans them in the new style.</p>
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {presets.map((p) => {
               const active = form.stylePresetId === p.id || (form.stylePresetId == null && p.sort_order === 0 && p.name === "Let AI choose");
@@ -416,6 +418,11 @@ export default function ProjectForm({
                     {p.is_trend && <span className="rounded-full bg-fuchsia-50 px-2 py-0.5 text-[10px] font-semibold uppercase text-fuchsia-700">Trend</span>}
                   </div>
                   <div className="mt-0.5 line-clamp-2 text-xs text-zinc-500">{p.description}</div>
+                  {hasRecipe(p) && (
+                    <div className="mt-1 text-[11px] font-medium text-zinc-700">
+                      Writes the hook, on-screen story &amp; post caption
+                    </div>
+                  )}
                 </button>
               );
             })}

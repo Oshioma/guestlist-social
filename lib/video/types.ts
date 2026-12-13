@@ -234,6 +234,7 @@ export type ShotView = {
   src_h: number | null;
   rotation: number;
   has_audio: boolean;
+  text: string | null; // the on-screen line the style wrote for this shot
 };
 
 export type ReelView = {
@@ -256,6 +257,11 @@ export type ReelView = {
     show_text?: boolean;
     notes?: string[];
     style?: string | null;
+    // Absent = follow the project's style.
+    style_id?: string;
+    text_mode?: "none" | "hook_cta" | "story";
+    post_caption?: string;
+    hashtags?: string[];
     made_from_preview?: string[];
     last_instruction?: string;
     last_edit_summary?: string;
@@ -415,7 +421,28 @@ export type StylePreset = {
   transition_s: number;
   text_style: TextStyle;
   match_shots: boolean;
+  // The rest of the style: how the reel's story and words are written.
+  recipe: StyleRecipe | null;
+  status: "draft" | "approved" | "rejected";
+  source: "curated" | "research";
+  researched_at: string | null;
 };
+
+export type StyleRecipe = {
+  beats?: { name: string; goal: string }[];
+  hook_formula?: string;
+  text_mode?: "none" | "hook_cta" | "story";
+  caption_style?: CaptionStyle | null;
+  font?: BrandFont | null;
+  music_mood?: string;
+  post_caption?: { tone?: string; hashtags?: number };
+  why_trending?: string;
+};
+
+// A style with a recipe writes the reel's words (hook, story text, caption).
+export function hasRecipe(p: Pick<StylePreset, "recipe"> | null | undefined): boolean {
+  return Boolean(p?.recipe && Object.keys(p.recipe).length > 0);
+}
 
 // The look of a reel (set by its style, overridable per reel).
 export const GRADES = ["natural", "warm", "cool", "cinematic", "punchy", "soft", "mono"] as const;

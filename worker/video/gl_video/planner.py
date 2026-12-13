@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
+from . import styles
 from .matcher import LLM
 
 MIN_SHOT_S = 0.8
@@ -39,17 +40,22 @@ PLAN_SCHEMA = {
                 "target_duration_s": {"type": "integer"},
                 "hook_text": {"type": "string"},
                 "cta_text": {"type": "string"},
+                "post_caption": {"type": "string"},
+                "hashtags": {"type": "array", "items": {"type": "string"}},
                 "shots": {"type": "array", "items": {
                     "type": "object",
                     "properties": {
                         "id": {"type": "string"},
                         "seconds": {"type": "number"},
                         "role": {"type": "string", "enum": ["hook", "build", "detail", "payoff", "close"]},
+                        "beat": {"type": "string"},
+                        "text": {"type": "string"},
                     },
-                    "required": ["id", "seconds", "role"],
+                    "required": ["id", "seconds", "role", "beat", "text"],
                     "additionalProperties": False}},
             },
-            "required": ["title", "theme", "purpose", "target_duration_s", "hook_text", "cta_text", "shots"],
+            "required": ["title", "theme", "purpose", "target_duration_s", "hook_text", "cta_text",
+                         "post_caption", "hashtags", "shots"],
             "additionalProperties": False}},
         "notes": {"type": "string"},
     },
@@ -84,6 +90,15 @@ Plan reels that feel intentionally edited, not stitched together:
   shorter strong reel is better.
 - hook_text: optional short on-screen opening line (max 8 words, may be
   empty). cta_text: the closing call to action if the brief has one.
+- Follow the requested style: its story beats (name each shot's "beat"),
+  its hook formula, and its on-screen text rule. A shot's "text" is the
+  on-screen line shown over it (max 7 words; empty when the style says so).
+  Text must be true to the footage and the brief: never promise offers,
+  prices or claims the brief doesn't make.
+- post_caption: the written caption to publish under the reel, in the
+  client's voice and the style's tone: 1-3 short sentences, ending with the
+  call to action if there is one. No hashtags in it; put those in
+  "hashtags" (words without '#', relevant and specific, the style's count).
 - Titles are short and descriptive for the team, not clickbait."""
 
 
@@ -95,6 +110,8 @@ class PlannedShot:
     end_s: float
     role: str
     enhance: dict = field(default_factory=dict)
+    beat: str = ""
+    text: str = ""
 
 
 @dataclass
@@ -107,6 +124,8 @@ class PlannedReel:
     cta_text: str
     shots: list[PlannedShot]
     notes: list[str] = field(default_factory=list)
+    post_caption: str = ""
+    hashtags: list[str] = field(default_factory=list)
 
     @property
     def duration_s(self) -> float:
@@ -172,8 +191,6 @@ def _prompt(project: dict, client: dict, req: dict, style: dict | None, cands: l
                       else f"Requested: {n} reels (plan fewer if the footage can't support {n} good ones).")
     else:
         count_line = "Number of reels: recommend the right number for this footage (1-6)."
-    pace = (f"{style['name']}: {style.get('description', '')} Pace {style.get('pace', 'medium')}, "
-            f"average shot ~{style.get('avg_shot_s', 2.5)}s.") if style else "Let AI choose: pick what suits the brief."
     lines = [
         f"Client: {client.get('name')}. Tone: {', '.join(client.get('tone') or []) or 'not set'}.",
         f"Client style notes: {client.get('editing_notes') or '-'}",
@@ -186,7 +203,7 @@ def _prompt(project: dict, client: dict, req: dict, style: dict | None, cands: l
         count_line,
         (f"Length: about {dur}s per reel." if dur else "Length: choose per reel, 15-60s, by how much strong footage there is."),
         f"Format: {project.get('aspect_ratio', '9:16')}.",
-        f"Editing style: {pace}",
+        *styles.prompt_lines(style),
         f"Footage may repeat across reels: {'yes' if project.get('allow_reuse') else 'no'}.",
     ]
     if instruction:
@@ -251,12 +268,14 @@ def build_plan(llm: LLM, project: dict, client: dict, req: dict, style: dict | N
     allow_reuse = bool(project.get("allow_reuse"))
     fixed_target = project.get("reel_duration_s")
     used: set[str] = set()
+    tag_limit = styles.recipe(style)["post_caption"]["hashtags"] if styles.has_recipe(style) else 8
     reels: list[PlannedReel] = []
     dropped: list[dict] = []
 
     for r in data.get("reels", [])[:12]:
         title = str(r.get("title") or "Reel").strip()[:120]
         picked: list[tuple[dict, float, str]] = []
+        words: dict[str, tuple[str, str]] = {}
         seen_here: set[str] = set()
         for sh in r.get("shots", []):
             c = by_id.get(str(sh.get("id")))
@@ -264,6 +283,7 @@ def build_plan(llm: LLM, project: dict, client: dict, req: dict, style: dict | N
                 continue  # unknown id, duplicate, or already in an earlier reel
             seen_here.add(c["id"])
             picked.append((c, _f(sh.get("seconds"), c["seconds"]), str(sh.get("role") or "build")))
+            words[c["id"]] = (styles._s(sh.get("beat"), 40), styles._s(sh.get("text"), 60))
         target = int(fixed_target or max(DEFAULT_TARGETS[0], min(DEFAULT_TARGETS[1], int(_f(r.get("target_duration_s"), 30)))))
 
         if len(picked) < MIN_SHOTS_PER_REEL:
@@ -278,8 +298,10 @@ def build_plan(llm: LLM, project: dict, client: dict, req: dict, style: dict | N
         shots = []
         for c, sec, role in fitted:
             a, b = _window(c, sec)
+            beat, text = words.get(c["id"], ("", ""))
             shots.append(PlannedShot(c["id"], c["asset_id"], a, b, role,
-                                     {f: True for f in c["fixable"] if f in ("stabilise", "brighten", "sharpen")}))
+                                     {f: True for f in c["fixable"] if f in ("stabilise", "brighten", "sharpen")},
+                                     beat=beat, text=text))
         used.update(s.segment_id for s in shots)
         reels.append(PlannedReel(
             title=title,
@@ -290,6 +312,8 @@ def build_plan(llm: LLM, project: dict, client: dict, req: dict, style: dict | N
             cta_text=str(r.get("cta_text") or "").strip()[:80],
             shots=shots,
             notes=notes,
+            post_caption=str(r.get("post_caption") or "").strip()[:1200],
+            hashtags=styles.clean_hashtags(r.get("hashtags"), tag_limit),
         ))
 
     requested = project.get("reel_count")

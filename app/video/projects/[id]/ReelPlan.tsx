@@ -12,6 +12,7 @@ import {
   type ShotView,
 } from "@/lib/video/types";
 import { makeReels, planReels, remakeReel, removeReel, removeShot, saveReelText } from "../../actions";
+import PostCaption from "../../_components/PostCaption";
 import { Pill, inputCls, primaryBtn, secondaryBtn } from "../../_components/ui";
 
 type ReelJob = { status: string; progress: number; message: string | null };
@@ -346,6 +347,7 @@ function ReelCard({
 
         <div className="min-w-0 flex-1 space-y-3">
           <TextSettings reel={reel} editing={editingText} setEditing={setEditingText} busy={busy || working} onError={onError} />
+          <PostCaption caption={reel.settings.post_caption} hashtags={reel.settings.hashtags} compact />
 
           {(reel.settings.notes ?? []).map((n) => (
             <p key={n} className="text-xs text-amber-800">
@@ -384,6 +386,11 @@ function ReelCard({
                   {s.role && ROLE_LABEL[s.role] ? `${ROLE_LABEL[s.role]} · ` : ""}
                   {s.filename} {formatDuration(s.src_start_s)}
                 </div>
+                {s.text && (
+                  <div className="truncate text-[11px] italic text-zinc-700" title={s.text}>
+                    “{s.text}”
+                  </div>
+                )}
                 {Object.keys(s.enhance).length > 0 && (
                   <div className="truncate text-[10px] text-zinc-400">
                     {Object.keys(s.enhance)

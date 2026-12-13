@@ -10,7 +10,7 @@ import {
   listStylePresets,
   listMusicTracks,
 } from "@/lib/video/server";
-import { friendlyJobError } from "@/lib/video/types";
+import { friendlyJobError, hasRecipe } from "@/lib/video/types";
 import AutoRefresh from "../../../../_components/AutoRefresh";
 import ReelEditor from "./ReelEditor";
 
@@ -37,17 +37,27 @@ export default async function ReelEditorPage({ params }: { params: Promise<{ id:
     projectTitle: projectTrack?.title ?? null,
     projectBeatSync: project.beat_sync ?? true,
   };
-  const preset = presets.find((p) => p.id === project.style_preset_id) ?? null;
-  const styleLook = {
-    name: preset?.name ?? "Let AI choose",
-    grade: preset?.grade ?? "natural",
-    transition: preset?.transition ?? "cut",
-  };
   const segments = await listProjectSegments(project.id, assets);
   const reels = await listProjectReels(project.id, assets, segments);
   const reelIndex = reels.findIndex((r) => r.id === reelId);
   if (reelIndex < 0) notFound();
   const reel = reels[reelIndex];
+
+  // The reel's own style if it has one, else the project's.
+  const styleId = reel.settings.style_id ?? project.style_preset_id ?? null;
+  const preset = presets.find((p) => p.id === styleId) ?? null;
+  const styleLook = {
+    name: preset?.name ?? "Let AI choose",
+    grade: preset?.grade ?? "natural",
+    transition: preset?.transition ?? "cut",
+  };
+  const styleChoices = {
+    current: styleId,
+    projectStyleId: project.style_preset_id ?? null,
+    options: presets
+      .filter((p) => p.active && p.status === "approved")
+      .map((p) => ({ id: p.id, name: p.name, writesStory: hasRecipe(p), trend: p.is_trend })),
+  };
 
   // Other moments that could go in this reel, best fit first. Moments already
   // in another reel are labelled so nobody repeats a shot by accident.
@@ -85,6 +95,7 @@ export default async function ReelEditorPage({ params }: { params: Promise<{ id:
         reelIndex={reelIndex}
         alternatives={alternatives}
         styleLook={styleLook}
+        styles={styleChoices}
         music={music}
         projectCaptions={{ enabled: Boolean(project.captions), style: project.caption_style ?? "bold" }}
         branding={{

@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
-from . import planner
+from . import planner, styles
 from .look import GRADES, TRANSITIONS, Look
 from .matcher import LLM
 from .media import MediaError
@@ -26,16 +26,19 @@ SCHEMA = {
     "properties": {
         "shots": {"type": "array", "items": {
             "type": "object",
-            "properties": {"ref": {"type": "string"}, "seconds": {"type": "number"}},
-            "required": ["ref", "seconds"], "additionalProperties": False}},
+            "properties": {"ref": {"type": "string"}, "seconds": {"type": "number"}, "text": {"type": "string"}},
+            "required": ["ref", "seconds", "text"], "additionalProperties": False}},
         "target_duration_s": {"type": "integer"},
         "hook_text": {"type": "string"},
         "cta_text": {"type": "string"},
+        "post_caption": {"type": "string"},
+        "hashtags": {"type": "array", "items": {"type": "string"}},
         "summary": {"type": "string"},
         "grade": {"type": "string", "enum": ["keep", *GRADES]},
         "transition": {"type": "string", "enum": ["keep", *TRANSITIONS]},
     },
-    "required": ["shots", "target_duration_s", "hook_text", "cta_text", "summary", "grade", "transition"],
+    "required": ["shots", "target_duration_s", "hook_text", "cta_text", "post_caption", "hashtags", "summary",
+                 "grade", "transition"],
     "additionalProperties": False,
 }
 
@@ -55,6 +58,14 @@ needs; keep everything else as it is.
 - target_duration_s: the new overall length if the request changes it, else 0.
 - hook_text / cta_text: the on-screen opening line and closing call to
   action. Repeat the current ones unless the request asks to change them.
+- Each shot's "text" is its on-screen line (max 7 words, may be empty).
+  Repeat a kept shot's current text unless the request or the style needs
+  new words. post_caption / hashtags: the written caption under the post
+  (no hashtags in it) and its hashtags (words without '#'); repeat the
+  current ones unless the request or the style needs new ones.
+- When a style is given, follow it: its story beats, hook formula and
+  on-screen text rule. Never promise offers, prices or claims the reel's
+  purpose doesn't make.
 - grade / transition: the reel's colour look and how shots join. "keep"
   unless the request is about colour, mood of the picture or transitions
   (e.g. "warmer" -> warm, "black and white" -> mono, "smoother cuts" ->
@@ -74,6 +85,8 @@ class EditResult:
     target: int | None
     grade: str | None = None        # None = unchanged
     transition: str | None = None
+    post_caption: str = ""
+    hashtags: list[str] | None = None
 
 
 def _f(v, d=0.0) -> float:
@@ -93,7 +106,8 @@ def _bounds(d: dict, segs: dict[str, dict]) -> tuple[float, float]:
 
 
 def build_prompt(reel: dict, current: list[dict], segs: dict[str, dict], cands: list[dict],
-                 instruction: str, current_look: Look | None = None) -> tuple[str, dict[str, dict], dict[str, dict]]:
+                 instruction: str, current_look: Look | None = None,
+                 style: dict | None = None) -> tuple[str, dict[str, dict], dict[str, dict]]:
     cur_refs: dict[str, dict] = {}
     new_refs: dict[str, dict] = {}
     settings = reel.get("settings") or {}
@@ -104,6 +118,9 @@ def build_prompt(reel: dict, current: list[dict], segs: dict[str, dict], cands: 
         f"Current opening text: {json.dumps(settings.get('hook_text') or '')}",
         f"Current closing text: {json.dumps(settings.get('cta_text') or '')}",
         f"Current look: grade {(current_look or Look()).grade}, joins {(current_look or Look()).transition}.",
+        f"Current post caption: {json.dumps(settings.get('post_caption') or '')}",
+        f"Current hashtags: {json.dumps(settings.get('hashtags') or [])}",
+        *(styles.prompt_lines(style) if style else []),
         f"Request: {instruction}",
         "",
         "Current shots, in order:",
@@ -116,6 +133,7 @@ def build_prompt(reel: dict, current: list[dict], segs: dict[str, dict], cands: 
         lines.append(json.dumps({
             "ref": ref, "seconds": round(_f(d["src_end_s"]) - _f(d["src_start_s"]), 1), "max": round(hi - lo, 1),
             "locked": bool(d.get("locked")), "shot": s.get("shot_type") or "",
+            "text": str((d.get("text_overlay") or {}).get("text") or ""),
             "desc": (s.get("description") or "")[:200],
         }, ensure_ascii=False))
     lines += ["", "Other usable moments, best first:"]
@@ -160,6 +178,8 @@ def apply_edit(reply: dict, current: list[dict], segs: dict[str, dict], cur_refs
                    "text_overlay": {"role": "build"}, "locked": False}
         else:
             continue  # unknown ref: never invent footage
+        if not row.get("locked") and "text" in item:
+            row["text_overlay"] = {**(row.get("text_overlay") or {}), "text": styles._s(item.get("text"), 60)}
         if row.get("segment_id"):
             used_seg.add(row["segment_id"])
         out.append(row)
@@ -178,8 +198,9 @@ def apply_edit(reply: dict, current: list[dict], segs: dict[str, dict], cur_refs
 
 
 def edit_reel(llm: LLM, reel: dict, current: list[dict], segs: dict[str, dict], cands: list[dict],
-              instruction: str, keep_audio: bool = True, current_look: Look | None = None) -> EditResult:
-    prompt, cur_refs, new_refs = build_prompt(reel, current, segs, cands, instruction, current_look)
+              instruction: str, keep_audio: bool = True, current_look: Look | None = None,
+              style: dict | None = None) -> EditResult:
+    prompt, cur_refs, new_refs = build_prompt(reel, current, segs, cands, instruction, current_look, style)
     reply = llm.json(SYSTEM, prompt, SCHEMA)
     rows = apply_edit(reply, current, segs, cur_refs, new_refs, keep_audio)
     settings = reel.get("settings") or {}
@@ -194,4 +215,8 @@ def edit_reel(llm: LLM, reel: dict, current: list[dict], segs: dict[str, dict], 
         target=max(5, min(180, target)) if target else None,
         grade=reply.get("grade") if reply.get("grade") in GRADES else None,
         transition=reply.get("transition") if reply.get("transition") in TRANSITIONS else None,
+        post_caption=str(reply.get("post_caption") if reply.get("post_caption") is not None
+                         else settings.get("post_caption") or "").strip()[:1200],
+        hashtags=(styles.clean_hashtags(reply.get("hashtags")) if isinstance(reply.get("hashtags"), list)
+                  else list(settings.get("hashtags") or [])),
     )
