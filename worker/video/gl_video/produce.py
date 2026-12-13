@@ -59,7 +59,7 @@ def handle_render(job) -> None:
     assets = {a["id"]: a for a in supa.select_many(
         "video_assets", {"id": f"in.({','.join(asset_ids)})"},
         "id,original_filename,storage_path,proxy_path,original_deleted_at,width,height,has_audio,metadata,duration_s,"
-        "transcript,transcribed_at,rotation",
+        "transcript,transcribed_at,upright_turn",
     )}
     settings = reel.get("settings") or {}
     preset = (supa.select_one("video_style_presets", {"id": project["style_preset_id"]})
@@ -85,7 +85,7 @@ def handle_render(job) -> None:
         if is_preview:
             from_preview.add(a.get("original_filename") or a["id"])
         start, end = float(d["src_start_s"]), float(d["src_end_s"])
-        rotation = orient.normalise(a.get("rotation"))
+        rotation = orient.normalise(a.get("upright_turn"))
         crop = d.get("crop") or {}
         stale = crop.get("auto") and orient.normalise(crop.get("rot")) != rotation
         if "cx0" not in crop or stale:

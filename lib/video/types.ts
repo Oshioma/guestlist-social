@@ -391,9 +391,11 @@ export type VideoAsset = {
   original_deleted_at: string | null;
   analysed_at: string | null;
   ai_summary: string | null;
-  // Degrees clockwise the picture is turned to stand upright (sideways
-  // camera). null = not checked yet. Set by analysis or the Rotate button.
-  rotation: number | null;
+  // Degrees clockwise the picture is turned to stand upright (camera held
+  // sideways, no flag in the file). null = not checked yet. Set by analysis
+  // or the Rotate button. Not `rotation`: that's the file's own flag, which
+  // ingest already applies.
+  upright_turn: number | null;
   rotation_source: "auto" | "manual" | null;
   created_at: string;
 };

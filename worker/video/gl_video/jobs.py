@@ -85,9 +85,9 @@ def handle_ingest(job: Job) -> None:
         proxy = os.path.join(tmp, "proxy.mp4")
         job.progress(5, "Making thumbnail", force=True)
         make_thumbnail(src, thumb, info)
-        if orient.normalise(asset.get("rotation")):  # already known sideways: keep the thumbnail upright
+        if orient.normalise(asset.get("upright_turn")):  # already known sideways: keep the thumbnail upright
             with open(thumb, "rb") as fh:
-                data = orient.rotate_jpeg(fh.read(), asset["rotation"])
+                data = orient.rotate_jpeg(fh.read(), asset["upright_turn"])
             with open(thumb, "wb") as fh:
                 fh.write(data)
         supa.upload_file(DERIVED, f"{prefix}/thumb.jpg", thumb, "image/jpeg")

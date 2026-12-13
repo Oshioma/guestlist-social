@@ -116,7 +116,7 @@ def handle_analyse(job) -> None:
         # (vision model, thumbnails, similarity) looks at them.
         manual = asset.get("rotation_source") == "manual"
         if manual:
-            rotation = orient.normalise(asset.get("rotation"))
+            rotation = orient.normalise(asset.get("upright_turn"))
         else:
             job.progress(47, "Checking which way is up", force=True)
             rotation = _detect_rotation(vision, segs, frames)
@@ -207,7 +207,7 @@ def handle_analyse(job) -> None:
     }
     _turn_asset_thumbnail(supa, asset, rotation)
     supa.update("video_assets", {"id": asset["id"]}, {
-        "rotation": rotation, "rotation_source": "manual" if manual else "auto",
+        "upright_turn": rotation, "rotation_source": "manual" if manual else "auto",
         "analysed_at": now_iso(),
         "categories": [c for c, _ in cats.most_common(5)],
         "ai_summary": " ".join(r["description"].split(". ")[0] + "." for r in best)[:600] or None,
@@ -233,7 +233,7 @@ def _detect_rotation(vision, segs, frames: dict) -> int:
 
 def _turn_asset_thumbnail(supa, asset: dict, rotation: int) -> None:
     """The file's thumbnail is always kept turned by its saved rotation."""
-    delta = (orient.normalise(rotation) - orient.normalise(asset.get("rotation"))) % 360
+    delta = (orient.normalise(rotation) - orient.normalise(asset.get("upright_turn"))) % 360
     if delta and asset.get("thumbnail_path"):
         _turn_jpeg(supa, asset["thumbnail_path"], delta)
 
@@ -261,7 +261,7 @@ def handle_orient(job) -> None:
     if not asset:
         return
     payload = job.row.get("payload") or {}
-    old = orient.normalise(asset.get("rotation"))
+    old = orient.normalise(asset.get("upright_turn"))
     if "rotation" in payload:
         rotation, source = orient.normalise(payload["rotation"]), "manual"
     else:
@@ -280,7 +280,7 @@ def handle_orient(job) -> None:
         source = "auto"
 
     delta = (rotation - old) % 360
-    supa.update("video_assets", {"id": asset["id"]}, {"rotation": rotation, "rotation_source": source})
+    supa.update("video_assets", {"id": asset["id"]}, {"upright_turn": rotation, "rotation_source": source})
     if not delta:
         return
 
