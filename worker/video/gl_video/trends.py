@@ -23,7 +23,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Protocol
 
-from . import styles
+from . import costs, styles
 from .brand import FONTS
 from .captions import STYLES as CAPTION_STYLES
 from .look import GRADES, TEXT_STYLES, TRANSITIONS
@@ -69,6 +69,7 @@ class ClaudeResearcher:
             self.usage["requests"] += 1
             self.usage["input_tokens"] += resp.usage.input_tokens or 0
             self.usage["output_tokens"] += resp.usage.output_tokens or 0
+            costs.record_claude(self.model, resp.usage)
             if getattr(resp, "container", None) is not None:
                 container = resp.container.id
             if resp.stop_reason != "pause_turn":

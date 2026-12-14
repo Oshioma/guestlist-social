@@ -125,6 +125,21 @@ account), `VIDEO_CLAUDE_MODEL` (default `claude-opus-5-5`),
 (default `medium`, for planning), and `VIDEO_MAX_DESCRIBE_PER_FILE`
 (default 400 moments per file).
 
+### Running costs page
+
+Every job saves one `video_usage` row when it ends: how long it ran (Modal
+processing, priced per core-hour and GiB-hour at the `run_jobs` size in
+`gl_video/costs.py`) and the AI calls it made (tokens per provider/model,
+Claude web searches). AI adapters report through `costs.record()` /
+`costs.record_claude()`; the runner calls `costs.save()` in a `finally`, so
+failed jobs count too and a failed save never breaks a job.
+
+`/video/costs` (admins only, RLS `video_is_admin()`) prices those rows with
+the editable `video_cost_rates`, adds what the video buckets hold now and the
+fixed plans in `video_fixed_costs`, and shows monthly totals by service. If
+you change the Modal function's `cpu`/`memory`, update `CPU_CORES` /
+`MEMORY_GIB` in `costs.py` too.
+
 ### Cost, roughly
 
 * **Gemini** sends 3 small frames per usable 1–6 s moment, batched 8 moments

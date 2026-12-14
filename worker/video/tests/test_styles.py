@@ -93,7 +93,8 @@ class TrendSupa:
         return list(self.presets)
 
     def insert(self, table, rows):
-        self.inserted += rows
+        if table != "video_usage":  # usage rows are checked in test_costs
+            self.inserted += rows
 
     def update(self, table, m, values):
         self.t[table][m["id"]].update(values)

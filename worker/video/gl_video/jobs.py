@@ -16,7 +16,7 @@ import traceback
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
-from . import orient
+from . import costs, orient
 from .media import MediaError, make_proxy, make_thumbnail, probe
 from .pipeline import (
     ConfigError,
@@ -162,6 +162,8 @@ def _fail(job: Job, err: Exception) -> None:
 def run_one(supa, row: dict) -> None:
     job = Job(supa, row)
     handler = HANDLERS.get(row["kind"])
+    costs.take()  # start this job's tally from zero
+    started = time.monotonic()
     try:
         if not handler:
             raise MediaError(f"Unknown job kind {row['kind']}")
@@ -172,6 +174,8 @@ def run_one(supa, row: dict) -> None:
     except Exception as err:  # noqa: BLE001 — every failure is recorded on the job
         log.error("job %s (%s) failed: %s\n%s", job.id, row["kind"], err, traceback.format_exc())
         _fail(job, err)
+    finally:
+        costs.save(supa, row, time.monotonic() - started)
 
 
 def drain(supa, worker_id: str | None = None, max_seconds: float = 3300, kinds: list[str] = KINDS) -> int:

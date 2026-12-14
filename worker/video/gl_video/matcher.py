@@ -20,6 +20,8 @@ import os
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from . import costs
+
 RELEVANT = 0.5  # relevance ≥ this counts as a match
 
 
@@ -54,6 +56,7 @@ class ClaudeLLM:
         self.usage["input_tokens"] += resp.usage.input_tokens or 0
         self.usage["output_tokens"] += resp.usage.output_tokens or 0
         self.usage["cache_read_tokens"] += getattr(resp.usage, "cache_read_input_tokens", 0) or 0
+        costs.record_claude(self.model, resp.usage)
         if resp.stop_reason == "refusal":
             raise RuntimeError("The AI declined to score this footage.")
         if resp.stop_reason == "max_tokens":
