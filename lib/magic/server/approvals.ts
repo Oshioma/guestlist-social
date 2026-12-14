@@ -15,10 +15,28 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { MagicError, getProject, type Actor } from "./projects";
 import { audit } from "./audit";
 
-export type ApprovalAction = "supabase.create_database" | "supabase.apply_migration" | "vercel.buy_domain" | "vercel.set_production" | "supabase.restore_project";
+export type ApprovalAction =
+  | "supabase.create_database"
+  | "supabase.apply_migration"
+  | "vercel.buy_domain"
+  | "vercel.set_production"
+  | "supabase.restore_project"
+  | "vercel.prepare_dns_zone"
+  | "vercel.replace_dns_record"
+  | "vercel.set_redirects"
+  | "supabase.restore_pitr";
 
 /** Actions where only the newest pending request per website counts. */
-const SINGLE_SHOT: readonly string[] = ["supabase.create_database", "vercel.buy_domain", "vercel.set_production", "supabase.restore_project"];
+const SINGLE_SHOT: readonly string[] = [
+  "supabase.create_database",
+  "vercel.buy_domain",
+  "vercel.set_production",
+  "supabase.restore_project",
+  "vercel.prepare_dns_zone",
+  "vercel.replace_dns_record",
+  "vercel.set_redirects",
+  "supabase.restore_pitr",
+];
 
 export type ApprovalRow = {
   id: string;

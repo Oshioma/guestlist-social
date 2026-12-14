@@ -1,40 +1,47 @@
 import type { Metadata } from "next";
 import { loadProjectPage } from "../load";
-import { getProjectRows } from "@/lib/magic/server/queries";
-import { TabSection, StageNote } from "../../../../_components/TabSection";
-import { formatDate } from "../../../../_components/status";
+import { StageNote } from "../../../../_components/TabSection";
+import { listBackups, type BackupsOverview } from "@/lib/magic/server/backups";
+import { MagicError } from "@/lib/magic/server/projects";
+import { BackupsPanel } from "./BackupsPanel";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Backups" };
 
-type Backup = { provider: string; kind: string; status: string; summary: string | null; created_at: string; expires_at: string | null; external_ref: string | null };
-
 export default async function BackupsPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const { ctx, project } = await loadProjectPage(id, "/backups");
-  const rows = await getProjectRows<Backup>(ctx, "magic_backups", project.id, "provider, kind, status, summary, created_at, expires_at, external_ref");
+  const { ctx, actor, project } = await loadProjectPage(id, "/backups");
+  let overview: BackupsOverview;
+  try {
+    overview = await listBackups(actor, project.id);
+  } catch (e) {
+    overview = { snapshots: [], database: null, databaseProblem: e instanceof MagicError ? e.message : "Couldn't load backups just now." };
+  }
 
   return (
-    <TabSection
-      title="Backups and recovery"
-      intro="Copies of your website's data you can restore from. Your code is already safe: GitHub keeps every version."
-      rows={rows}
-      advanced={ctx.mode === "advanced"}
-      columns={[
-        { key: "w", label: "When", render: (r) => formatDate(r.created_at) },
-        { key: "k", label: "What", render: (r) => r.summary ?? r.kind },
-        { key: "s", label: "Status", render: (r) => <span className={`mg-badge ${r.status === "completed" ? "ok" : r.status === "failed" ? "bad" : ""}`}>{r.status}</span> },
-        { key: "e", label: "Kept until", advanced: true, render: (r) => formatDate(r.expires_at) },
-        { key: "ref", label: "Reference", advanced: true, render: (r) => <code>{r.external_ref ?? "—"}</code> },
-      ]}
-      emptyTitle="No backups yet"
-      emptyBody="Supported backups appear here once your database is connected."
-      aside={
-        <StageNote stage="Backups: Stage 8">
-          What can be backed up depends on your Supabase plan. Magic will tell you exactly what's covered. Restoring
-          always shows a plan first and needs your approval.
+    <div className="mg-grid-2">
+      <div className="mg-stack">
+        <section className="mg-panel mg-panel-pad">
+          <h2 style={{ marginTop: 0 }}>Backups and recovery</h2>
+          <p className="mg-muted" style={{ fontSize: 14, margin: 0 }}>
+            Your code is already safe: GitHub keeps every version, and Vercel keeps every deployment, so an earlier version can go back live in a minute. Your database is backed up by Supabase, depending on its plan. Magic keeps a record of everything else.
+          </p>
+        </section>
+        <BackupsPanel projectId={project.id} canWrite={ctx.canWrite} initial={overview} />
+      </div>
+      <div className="mg-stack">
+        <section className="mg-panel mg-panel-pad">
+          <h3 style={{ marginTop: 0 }}>What&apos;s covered</h3>
+          <ul className="mg-muted" style={{ fontSize: 14, paddingLeft: 18, margin: 0 }}>
+            <li><strong>Code:</strong> every commit on GitHub and every deployment on Vercel.</li>
+            <li><strong>Database:</strong> Supabase Pro and above keep daily backups (7 days on Pro); point-in-time recovery is a paid add-on. The Free plan has none: download your own with the Supabase CLI.</li>
+            <li><strong>Settings:</strong> Magic&apos;s configuration snapshots. Secret values are never stored, so after a loss you get each key again from its provider.</li>
+          </ul>
+        </section>
+        <StageNote stage="Approval first">
+          Restoring the database or putting an earlier version live always shows the plan, and what will be lost, before you approve it.
         </StageNote>
-      }
-    />
+      </div>
+    </div>
   );
 }

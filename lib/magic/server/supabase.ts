@@ -1219,3 +1219,26 @@ export async function runApprovedRestore(actor: Actor, approval: ApprovalRow): P
   });
   return { ref, status: "restoring" };
 }
+
+/**
+ * The website's active database, with a token for its Supabase connection.
+ * Server-only: the token never leaves lib/magic/server.
+ */
+export async function databaseAccess(actor: Actor, projectId: string): Promise<{ ref: string; name: string; token: string; organizationSlug: string | null; dashboardUrl: string } | null> {
+  await getProject(actor, projectId);
+  const row = await dbResource(actor, projectId);
+  if (!row || row.status !== "active" || !REF_RE.test(row.external_id)) return null;
+  const { token } = await supabaseAccessToken(actor.accountId, row.connection_id);
+  const slug = typeof row.metadata?.organization_slug === "string" ? (row.metadata.organization_slug as string) : null;
+  return { ref: row.external_id, name: row.external_name ?? "database", token, organizationSlug: slug, dashboardUrl: `${SUPABASE_DASHBOARD}/project/${row.external_id}` };
+}
+
+/** The Supabase organization's plan (free, pro, team, enterprise, …), or null if unknown. */
+export async function organizationPlan(token: string, slug: string | null): Promise<string | null> {
+  if (!slug || !/^[A-Za-z0-9_-]{1,64}$/.test(slug)) return null;
+  try {
+    return await orgPlan(token, slug);
+  } catch {
+    return null;
+  }
+}

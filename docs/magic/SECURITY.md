@@ -177,6 +177,15 @@ validated before they reach a URL), run against a fixed host for a few seconds a
 The health summary on `magic_projects` can't be changed by customers (trigger). Every service-role query is
 filtered by account.
 
+## DNS, security audit, backups (Stage 8b)
+Every change to DNS, redirects or the database is an approval Claude can request but never approve. DNS plans pin
+the apex and Vercel connection; record replacement re-reads the zone and refuses if any record changed; a
+pre-change snapshot is always saved. Public DNS lookups go only to the fixed resolver, with every relative label
+validated. The audit's live-site fetch only follows redirects between the website's own addresses (https only,
+≤ 2 hops) and never sends credentials. Configuration snapshots store setting **names**, never values, and are
+bounded in size. A point-in-time restore is re-validated against Supabase's reported window when it runs. Audit
+sources that can't be read never resolve findings. All Stage 8b actions are rate limited per account.
+
 ## Rate limiting
 Postgres fixed-window limiter (`check_rate_limit`) on sign-up, sign-in and DNS
 lookups (web and MCP). Stage 2 adds: client registration 30/h per IP, token

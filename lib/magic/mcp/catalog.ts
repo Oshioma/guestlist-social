@@ -67,8 +67,10 @@ export const MAGIC_TOOLS: readonly MagicToolInfo[] = [
   t("magic_check_domain_availability", "Domains", 7, "read", "Check whether a domain can be registered through Vercel, and its price."),
   t("magic_connect_domain", "Domains", 7, "write", "Connect a domain the user owns to the website on Vercel and show the exact DNS records to add."),
   t("magic_check_dns", "Domains", 7, "read", "Check DNS records, propagation and the SSL certificate."),
-  t("magic_plan_nameserver_migration", "Domains", 8.5, "read", "Snapshot existing DNS records and plan an optional move to Vercel nameservers."),
-  t("magic_configure_redirects", "Domains", 8.5, "sensitive", "Set www ↔ apex and other redirects."),
+  t("magic_plan_nameserver_migration", "Domains", 8.5, "read", "Snapshot existing DNS records and plan an optional move to Vercel nameservers (or check one that happened)."),
+  t("magic_prepare_dns_move", "Domains", 8.5, "sensitive", "Ask the user to approve copying the domain's records to Vercel DNS before they switch nameservers."),
+  t("magic_replace_dns_records", "Domains", 8.5, "sensitive", "Ask the user to approve replacing DNS records on Vercel DNS that block the website's addresses."),
+  t("magic_configure_redirects", "Domains", 8.5, "sensitive", "Choose the main address; www ↔ apex redirects to it (approval required)."),
   // Email — "Magic Email"
   t("magic_configure_email", "Email", 7, "write", "Register the sending domain with Resend, add its DNS records on Vercel DNS, and finish email setup once verified."),
   t("magic_verify_email_domain", "Email", 7, "read", "Check SPF, DKIM and DMARC and show any records still missing."),
@@ -78,10 +80,11 @@ export const MAGIC_TOOLS: readonly MagicToolInfo[] = [
   t("magic_diagnose", "Maintenance", 8, "read", "Diagnose a reported problem."),
   t("magic_plan_repair", "Maintenance", 8, "read", "Propose a repair plan."),
   t("magic_execute_repair", "Maintenance", 8, "sensitive", "Carry out an approved repair plan."),
-  t("magic_create_backup", "Maintenance", 8.5, "write", "Back up supported resources."),
-  t("magic_list_backups", "Maintenance", 8.5, "read", "List backups."),
-  t("magic_plan_restore", "Maintenance", 8.5, "read", "Plan a restore (execution requires approval)."),
-  t("magic_get_costs", "Maintenance", 8.5, "read", "Estimate platform costs where reliable data exists."),
+  t("magic_create_backup", "Maintenance", 8.5, "write", "Save a configuration snapshot (domains, DNS, setting names, live version, commit, tables)."),
+  t("magic_list_backups", "Maintenance", 8.5, "read", "List configuration snapshots and the database's Supabase backups."),
+  t("magic_plan_restore", "Maintenance", 8.5, "read", "Every way back (code, database, settings) and what each takes."),
+  t("magic_restore_database", "Maintenance", 8.5, "sensitive", "Ask the user to approve restoring the database to an earlier moment (point-in-time recovery)."),
+  t("magic_get_costs", "Maintenance", 8.5, "read", "Costs the providers actually report (never estimated)."),
   t("magic_security_audit", "Maintenance", 8.5, "read", "Audit security settings across services."),
 ];
 
@@ -92,10 +95,10 @@ export const MAGIC_COMMANDS: readonly { phrase: string; does: string; tools: str
   { phrase: "Magic Fix", does: "Diagnose and repair problems", tools: ["magic_diagnose", "magic_plan_repair", "magic_execute_repair"] },
   { phrase: "Magic Deploy", does: "Deploy your changes", tools: ["magic_deploy", "magic_get_deployment_status"] },
   { phrase: "Magic Backup", does: "Back up supported resources", tools: ["magic_create_backup", "magic_list_backups"] },
-  { phrase: "Magic Restore", does: "Restore supported resources", tools: ["magic_plan_restore"] },
+  { phrase: "Magic Restore", does: "Restore supported resources", tools: ["magic_plan_restore", "magic_rollback_deployment", "magic_restore_database"] },
   { phrase: "Magic Secure", does: "Audit security", tools: ["magic_security_audit", "magic_check_database_security"] },
   { phrase: "Magic Costs", does: "Review costs", tools: ["magic_get_costs"] },
-  { phrase: "Magic Domain", does: "Manage domains", tools: ["magic_detect_dns_provider", "magic_connect_domain", "magic_check_dns"] },
+  { phrase: "Magic Domain", does: "Manage domains", tools: ["magic_detect_dns_provider", "magic_connect_domain", "magic_check_dns", "magic_configure_redirects", "magic_plan_nameserver_migration"] },
   { phrase: "Magic Email", does: "Configure emails", tools: ["magic_configure_email", "magic_verify_email_domain"] },
   { phrase: "Magic Clone", does: "Clone a project", tools: ["magic_create_project"] },
   { phrase: "Magic Status", does: "Review all your websites", tools: ["magic_list_projects"] },
@@ -108,7 +111,7 @@ export function toolsAvailableAtStage(stage: number): MagicToolInfo[] {
 }
 
 /** Current build stage of the MCP server. Bumped as stages ship. */
-export const MAGIC_MCP_LIVE_STAGE = 8;
+export const MAGIC_MCP_LIVE_STAGE = 8.5;
 
 /** Display a stage number: 7.5 is "7b" (email, after domains), 8.5 is "8b". */
 export function stageLabel(stage: number): string {

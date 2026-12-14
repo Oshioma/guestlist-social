@@ -58,6 +58,11 @@ import { diagnose, executeRepairs, getRuntimeErrors, planRepair, runHealthCheck 
 import { requestProductionChange } from "../server/vercel";
 import { getDatabaseHealth } from "../server/supabase";
 import { STATUS_MARK, STATUS_WORD, describeHealth, planRepairs, type PlannedRepair, type RepairKind } from "../maintenance";
+import { listDnsConflicts, planNameserverMove, requestDnsZonePrep, requestRecordFix, requestRedirects } from "../server/dns";
+import { runSecurityAudit } from "../server/security";
+import { createConfigSnapshot, listBackups, planRestore, requestPitrRestore } from "../server/backups";
+import { getCosts } from "../server/costs";
+import { formatMoney } from "../costs";
 import { MAGIC_MCP_LIVE_STAGE, MAGIC_TOOLS } from "./catalog";
 import { ToolError, type ToolDef, type ToolOutput } from "./jsonrpc";
 
@@ -1330,6 +1335,214 @@ const rollbackTool: Tool = {
   },
 };
 
+// ── Stage 8b: DNS moves, redirects, security, backups, costs ────────────────
+
+const recordLine = (r: { type: string; name: string; value: string; priority?: number }) => `${r.type} ${r.name || "@"} → ${r.value}${r.priority != null ? ` (priority ${r.priority})` : ""}`;
+
+function approvalText(reused: boolean, summary: string, url: string, extra: string[] = []): string {
+  return [`${reused ? "This request was already waiting" : "Approval requested"}: ${summary}.`, ...extra, `Nothing has changed yet. The user approves here: ${url}`, "Check the result with magic_get_approval."].join("\n");
+}
+
+const planNameserverTool: Tool = {
+  name: "magic_plan_nameserver_migration",
+  title: "Plan a move to Vercel DNS",
+  description:
+    "Snapshot the domain's DNS records from public DNS (saved in Magic) and plan an optional move of the domain's nameservers to Vercel, listing every record that must be copied first. If the domain already uses Vercel's nameservers, compares what's served now with the last snapshot from before the move and lists anything lost (email records first). Changes nothing on any provider. Public DNS can't list every record: tell the user to compare with their DNS host's list.",
+  input: z.object({ projectId }),
+  scope: "magic:read",
+  readOnly: true,
+  openWorld: true,
+  timeoutMs: 45_000,
+  handler: async (args: { projectId: string }, ctx) => {
+    const p = await planNameserverMove(ctx.actor, args.projectId);
+    const lines = [`${p.apex}: nameservers ${p.nameservers.join(", ")}${p.onVercelDns ? " (Vercel)" : ""}. Snapshot saved with ${p.snapshot?.records.length ?? 0} records.`];
+    if (p.onVercelDns) {
+      if (!p.check) lines.push("No pre-move snapshot exists, so Magic can't tell whether anything was lost.");
+      else if (!p.check.missing.length) lines.push(`Everything in the snapshot from ${p.check.baselineAt.slice(0, 10)} is still served.`);
+      else lines.push(`Missing compared with ${p.check.baselineAt.slice(0, 10)} (${p.check.critical.length} critical):`, ...p.check.missing.slice(0, 20).map((r) => `- ${recordLine(r)}`));
+    } else if (p.plan) {
+      lines.push(`To copy to Vercel DNS before switching (${p.plan.copy.length}):`, ...p.plan.copy.slice(0, 30).map((r) => `- ${recordLine(r)}`));
+      if (p.plan.skipped.length) lines.push("Not copied:", ...p.plan.skipped.slice(0, 10).map((s) => `- ${recordLine(s.record)}: ${s.reason}`));
+      lines.push(...p.plan.warnings.map((w) => `Note: ${w}`), "Next: magic_prepare_dns_move asks the user to approve copying the records. The nameserver switch itself is done by the user at their registrar.");
+    }
+    lines.push(...p.limits.map((l) => `Limit: ${l}`));
+    return { text: lines.join("\n"), data: p };
+  },
+};
+
+const prepareDnsMoveTool: Tool = {
+  name: "magic_prepare_dns_move",
+  title: "Prepare the domain on Vercel DNS",
+  description:
+    "Ask the user to approve adding the domain to Vercel DNS and copying its snapshotted records there, so nothing breaks when they later switch nameservers at their registrar. Existing Vercel records are never replaced. Creates an approval request only. The nameserver switch is NOT done by Magic: after approval, give the user the Vercel nameservers (from magic_get_approval's result) and tell them to change them at their registrar, then run magic_plan_nameserver_migration again to check nothing was lost.",
+  input: z.object({ projectId }),
+  scope: "magic:write",
+  readOnly: false,
+  openWorld: true,
+  timeoutMs: 45_000,
+  handler: async (args: { projectId: string }, ctx) => {
+    if (!(await checkRateLimit(`magic-dns-approval:${ctx.actor.accountId}`, 10, 3600))) throw new ToolError("Too many DNS requests in the last hour. Try again later.");
+    const { approval, reused, plan } = await requestDnsZonePrep(ctx.actor, args.projectId);
+    const url = approvalUrl(ctx.origin, approval.id);
+    return { text: approvalText(reused, approval.summary, url, plan.warnings.map((w) => `Note: ${w}`)), data: { approvalId: approval.id, approvalUrl: url, plan } };
+  },
+};
+
+const replaceDnsRecordsTool: Tool = {
+  name: "magic_replace_dns_records",
+  title: "Replace records that block the website",
+  description:
+    "For a domain on Vercel DNS: find existing address records (A/AAAA/ALIAS/CNAME) that stop the website's addresses working, and ask the user to approve replacing them. Magic saves a snapshot first and refuses to run if a record changed in the meantime. Creates an approval request only. With list_only=true, just lists the conflicts.",
+  input: z.object({ projectId, list_only: z.boolean().optional() }),
+  scope: "magic:write",
+  readOnly: false,
+  openWorld: true,
+  timeoutMs: 30_000,
+  handler: async (args: { projectId: string; list_only?: boolean }, ctx) => {
+    if (args.list_only) {
+      const { apex, conflicts } = await listDnsConflicts(ctx.actor, args.projectId);
+      return { text: conflicts.length ? [`Records in the way on ${apex}:`, ...conflicts.map((c) => `- ${c.fqdn}: ${c.existing.type} ${c.existing.value} (needs ${c.wanted.type} ${c.wanted.value})`)].join("\n") : `Nothing is in the way on ${apex}.`, data: { apex, conflicts } };
+    }
+    if (!(await checkRateLimit(`magic-dns-approval:${ctx.actor.accountId}`, 10, 3600))) throw new ToolError("Too many DNS requests in the last hour. Try again later.");
+    const { approval, reused, fixes } = await requestRecordFix(ctx.actor, args.projectId);
+    const url = approvalUrl(ctx.origin, approval.id);
+    return { text: approvalText(reused, approval.summary, url, fixes.map((f) => `- ${f.fqdn}: ${f.action === "update" ? `${f.type} ${f.value} → ${f.new_type} ${f.new_value}` : `delete ${f.type} ${f.value}`}`)), data: { approvalId: approval.id, approvalUrl: url, fixes } };
+  },
+};
+
+const configureRedirectsTool: Tool = {
+  name: "magic_configure_redirects",
+  title: "Choose the main address",
+  description:
+    "Ask the user to approve making one connected address the main one (e.g. www.example.com or example.com); the other of the pair redirects to it with a 308 permanent redirect (or 301 with permanent=false, for older clients). Creates an approval request only.",
+  input: z.object({ projectId, primary: z.string().min(3).max(253).describe("The address that should serve the website, e.g. www.example.com."), permanent: z.boolean().optional() }),
+  scope: "magic:write",
+  readOnly: false,
+  openWorld: true,
+  timeoutMs: 30_000,
+  handler: async (args: { projectId: string; primary: string; permanent?: boolean }, ctx) => {
+    if (!(await checkRateLimit(`magic-dns-approval:${ctx.actor.accountId}`, 10, 3600))) throw new ToolError("Too many DNS requests in the last hour. Try again later.");
+    const { approval, reused, items } = await requestRedirects(ctx.actor, args.projectId, { primary: args.primary, permanent: args.permanent });
+    const url = approvalUrl(ctx.origin, approval.id);
+    return { text: approvalText(reused, approval.summary, url), data: { approvalId: approval.id, approvalUrl: url, items } };
+  },
+};
+
+const securityAuditTool: Tool = {
+  name: "magic_security_audit",
+  title: "Security audit",
+  description:
+    "Check security across the website's services: the repository (public? vulnerability alerts?), Vercel settings (secrets exposed via NEXT_PUBLIC_, plain-text secrets, open preview links), Supabase (security advisor, sign-up and password rules, row-level security), the live site's security headers, and the email domain's DMARC/SPF. Findings are recorded on the Security page. Sources that couldn't be checked are listed as such, never assumed fine. Changes nothing on any provider.",
+  input: z.object({ projectId }),
+  scope: "magic:read",
+  readOnly: true,
+  openWorld: true,
+  timeoutMs: 60_000,
+  handler: async (args: { projectId: string }, ctx) => {
+    if (!(await checkRateLimit(`magic-audit:${ctx.actor.accountId}`, 20, 3600))) throw new ToolError("Too many audits in the last hour. Try again later.");
+    const a = await runSecurityAudit(ctx.actor, args.projectId);
+    const lines = [
+      a.headline,
+      ...a.findings.slice(0, 25).map((f) => `- [${f.severity}] ${f.title}: ${f.description}`),
+      "Checked:",
+      ...a.sources.map((s) => `- ${s.label}: ${s.status}${s.note ? ` (${s.note})` : ""}`),
+      `Details: ${ctx.origin}/magic/projects/${args.projectId}/security`,
+    ];
+    return { text: lines.join("\n"), data: a };
+  },
+};
+
+const createBackupTool: Tool = {
+  name: "magic_create_backup",
+  title: "Save a configuration snapshot",
+  description:
+    "Save a Magic configuration snapshot of the website: connected domains and redirects, DNS records, Vercel setting NAMES (never their values), the live deployment, the latest commit and the database's table layout. This is not a copy of the database's data: Supabase backs up data itself (see magic_list_backups). Changes nothing on any provider.",
+  input: z.object({ projectId }),
+  scope: "magic:write",
+  readOnly: false,
+  openWorld: true,
+  timeoutMs: 60_000,
+  handler: async (args: { projectId: string }, ctx) => {
+    if (!(await checkRateLimit(`magic-backup:${ctx.actor.accountId}`, 20, 3600))) throw new ToolError("Too many snapshots in the last hour. Try again later.");
+    const b = await createConfigSnapshot(ctx.actor, args.projectId);
+    return { text: [`Saved: ${b.summary}.`, ...b.parts.filter((p) => p.status !== "saved").map((p) => `- ${p.key}: ${p.status}${p.note ? ` (${p.note})` : ""}`)].join("\n"), data: b };
+  },
+};
+
+const listBackupsTool: Tool = {
+  name: "magic_list_backups",
+  title: "Backups",
+  description: "Magic configuration snapshots, plus the database's own Supabase backups (daily backups or point-in-time recovery, depending on the plan). Read-only.",
+  input: z.object({ projectId }),
+  scope: "magic:read",
+  readOnly: true,
+  openWorld: true,
+  timeoutMs: 30_000,
+  handler: async (args: { projectId: string }, ctx) => {
+    const o = await listBackups(ctx.actor, args.projectId);
+    const lines = [o.snapshots.length ? `Configuration snapshots (${o.snapshots.length}):` : "No configuration snapshots yet (magic_create_backup saves one).", ...o.snapshots.slice(0, 10).map((s) => `- ${s.createdAt.slice(0, 16).replace("T", " ")}: ${s.summary ?? s.kind} [${s.id}]`)];
+    if (o.database) lines.push(`Database ${o.database.name}${o.database.plan ? ` (Supabase ${o.database.plan} plan)` : ""}: ${o.database.note}`, ...o.database.backups.slice(0, 5).map((b) => `- ${b.insertedAt.slice(0, 16).replace("T", " ")} ${b.status.toLowerCase()}`));
+    else if (o.databaseProblem) lines.push(o.databaseProblem);
+    return { text: lines.join("\n"), data: o };
+  },
+};
+
+const planRestoreTool: Tool = {
+  name: "magic_plan_restore",
+  title: "Plan a restore",
+  description:
+    "Every way to put things back, and what each takes: an earlier website version (magic_rollback_deployment), the database (point-in-time recovery via magic_restore_database when enabled, otherwise Supabase's dashboard or a CLI dump), and settings compared with a configuration snapshot (manual steps). Changes nothing.",
+  input: z.object({ projectId, snapshotId: z.uuid().optional().describe("Compare with this configuration snapshot (default: the newest).") }),
+  scope: "magic:read",
+  readOnly: true,
+  openWorld: true,
+  timeoutMs: 60_000,
+  handler: async (args: { projectId: string; snapshotId?: string }, ctx) => {
+    const r = await planRestore(ctx.actor, args.projectId, { snapshotId: args.snapshotId });
+    const lines = r.options.flatMap((o) => [`${o.title} (${o.how === "approval" ? "Magic can do this with the user's approval" : o.how === "manual" ? "the user does this" : "not available"}):`, ...o.steps.map((s) => `- ${s}`), ...(o.link ? [`  ${o.link}`] : [])]);
+    return { text: lines.length ? lines.join("\n") : "Nothing to restore from yet: connect hosting or a database first.", data: r };
+  },
+};
+
+const restoreDatabaseTool: Tool = {
+  name: "magic_restore_database",
+  title: "Restore the database to an earlier moment",
+  description:
+    "Ask the user to approve restoring the Supabase database to an exact earlier moment (point-in-time recovery; only when PITR is enabled, see magic_plan_restore for the window). Everything written after that moment is permanently lost and the database is offline while it restores: make sure the user understands. Creates an approval request only.",
+  input: z.object({ projectId, time: z.iso.datetime({ offset: true }).describe("The moment to restore to, ISO 8601 with time zone, e.g. 2026-12-12T09:30:00Z.") }),
+  scope: "magic:write",
+  readOnly: false,
+  openWorld: true,
+  timeoutMs: 30_000,
+  handler: async (args: { projectId: string; time: string }, ctx) => {
+    if (!(await checkRateLimit(`magic-restore:${ctx.actor.accountId}`, 5, 3600))) throw new ToolError("Too many restore requests in the last hour. Try again later.");
+    const { approval, reused } = await requestPitrRestore(ctx.actor, args.projectId, { targetUnix: Math.floor(new Date(args.time).getTime() / 1000) });
+    const url = approvalUrl(ctx.origin, approval.id);
+    const warnings = Array.isArray(approval.plan.warnings) ? (approval.plan.warnings as string[]) : [];
+    return { text: approvalText(reused, approval.summary, url, warnings.map((w) => `Warning: ${w}`)), data: { approvalId: approval.id, approvalUrl: url } };
+  },
+};
+
+const getCostsTool: Tool = {
+  name: "magic_get_costs",
+  title: "Costs",
+  description: "What the website costs, as far as the providers actually report: Vercel's charges this month for this project (if the user's role can see billing), the Supabase plan, domain purchase and renewal prices, and links for the rest. Never estimates. Read-only.",
+  input: z.object({ projectId }),
+  scope: "magic:read",
+  readOnly: true,
+  openWorld: true,
+  timeoutMs: 40_000,
+  handler: async (args: { projectId: string }, ctx) => {
+    const c = await getCosts(ctx.actor, args.projectId);
+    const lines = [
+      `Since ${c.period.from.slice(0, 10)}:`,
+      ...c.items.map((i) => `- ${i.label}: ${i.kind === "known" && i.amount != null ? `${formatMoney(i.amount, i.currency ?? "USD")}. ` : ""}${i.detail}${i.link ? ` (${i.link})` : ""}`),
+      ...c.caveats.map((x) => `Note: ${x}`),
+    ];
+    return { text: lines.join("\n"), data: c };
+  },
+};
+
 const IMPLEMENTED: Tool[] = [
   magicStart,
   getOnboardingStatus,
@@ -1374,6 +1587,16 @@ const IMPLEMENTED: Tool[] = [
   getRuntimeErrorsTool,
   getDatabaseHealthTool,
   rollbackTool,
+  planNameserverTool,
+  prepareDnsMoveTool,
+  replaceDnsRecordsTool,
+  configureRedirectsTool,
+  securityAuditTool,
+  createBackupTool,
+  listBackupsTool,
+  planRestoreTool,
+  restoreDatabaseTool,
+  getCostsTool,
 ];
 
 /** Tools Claude sees: implemented AND live at the current stage per the catalogue. */

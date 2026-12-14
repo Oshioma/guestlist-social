@@ -18,6 +18,7 @@ export default async function ProjectLayout({ children, params }: { children: Re
     { href: `${base}/email`, label: "Email" },
     { href: `${base}/security`, label: "Security" },
     { href: `${base}/backups`, label: "Backups" },
+    { href: `${base}/costs`, label: "Costs" },
     { href: `${base}/activity`, label: "Activity" },
   ];
 

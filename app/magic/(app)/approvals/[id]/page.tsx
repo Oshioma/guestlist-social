@@ -50,6 +50,9 @@ export default async function ApprovalPage({ params }: { params: Promise<{ id: s
       {a.action === "supabase.create_database" && <CreateDatabase plan={plan} />}
       {a.action === "supabase.apply_migration" && <Migration plan={plan} />}
       {a.action === "vercel.buy_domain" && <BuyDomain plan={plan} />}
+      {STEPS_ONLY.includes(a.action) && <StepsAndNotes plan={plan} notesKey="warnings" notesTitle="Before you approve" />}
+      {a.action === "vercel.prepare_dns_zone" && <DnsRecords plan={plan} />}
+      {a.action === "vercel.prepare_dns_zone" && a.result && <DnsMoveResult result={a.result} />}
       {(a.action === "vercel.set_production" || a.action === "supabase.restore_project") && <StepsAndNotes plan={plan} notesKey={a.action === "vercel.set_production" ? "warnings" : "cost_notes"} notesTitle={a.action === "vercel.set_production" ? "Before you approve" : "Cost"} />}
 
       <section className="mg-panel">
@@ -73,11 +76,19 @@ export default async function ApprovalPage({ params }: { params: Promise<{ id: s
                           : "Approve and roll back"
                         : a.action === "supabase.restore_project"
                           ? "Approve and wake the database"
+                          : a.action === "vercel.prepare_dns_zone"
+                            ? "Approve and copy the records"
+                            : a.action === "vercel.replace_dns_record"
+                              ? "Approve and replace the records"
+                              : a.action === "vercel.set_redirects"
+                                ? "Approve and change the main address"
+                                : a.action === "supabase.restore_pitr"
+                                  ? "Approve and restore the database"
                           : a.action === "vercel.buy_domain"
                         ? `Approve and buy for $${Number(plan.expected_price ?? 0).toFixed(2)}`
                         : "Approve and apply the change"
                   }
-                  danger={(a.action === "supabase.apply_migration" && Boolean((plan.review as SqlReview | undefined)?.destructive)) || a.action === "vercel.buy_domain" || (a.action === "vercel.set_production" && plan.mode === "rollback")}
+                  danger={(a.action === "supabase.apply_migration" && Boolean((plan.review as SqlReview | undefined)?.destructive)) || a.action === "vercel.buy_domain" || (a.action === "vercel.set_production" && plan.mode === "rollback") || a.action === "vercel.replace_dns_record" || a.action === "supabase.restore_pitr"}
                 />
               </>
             ) : (
@@ -105,7 +116,93 @@ const GO_TO: Record<string, { path: string; label: string }> = {
   "vercel.buy_domain": { path: "domains", label: "Go to domains" },
   "vercel.set_production": { path: "deployments", label: "Go to deployments" },
   "supabase.restore_project": { path: "health", label: "Go to health" },
+  "vercel.prepare_dns_zone": { path: "domains", label: "Go to domains" },
+  "vercel.replace_dns_record": { path: "domains", label: "Go to domains" },
+  "vercel.set_redirects": { path: "domains", label: "Go to domains" },
+  "supabase.restore_pitr": { path: "backups", label: "Go to backups" },
 };
+
+const STEPS_ONLY = ["vercel.prepare_dns_zone", "vercel.replace_dns_record", "vercel.set_redirects", "supabase.restore_pitr"];
+
+type PlanRecord = { type: string; name: string; value: string; priority?: number; reason?: string };
+
+function DnsRecords({ plan }: { plan: Record<string, unknown> }) {
+  const records = Array.isArray(plan.records) ? (plan.records as PlanRecord[]) : [];
+  const skipped = Array.isArray(plan.skipped) ? (plan.skipped as PlanRecord[]) : [];
+  return (
+    <section className="mg-panel">
+      <div className="mg-panel-head">
+        <h2>Records to copy ({records.length})</h2>
+      </div>
+      <div className="mg-panel-pad" style={{ overflowX: "auto" }}>
+        <table className="mg-table">
+          <thead>
+            <tr>
+              <th>Type</th>
+              <th>Name</th>
+              <th>Value</th>
+            </tr>
+          </thead>
+          <tbody>
+            {records.map((r, i) => (
+              <tr key={i}>
+                <td>{r.type}</td>
+                <td><code>{r.name || "@"}</code></td>
+                <td style={{ wordBreak: "break-all" }}>
+                  <code>{r.value}</code>
+                  {r.priority != null ? ` (priority ${r.priority})` : ""}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {skipped.length > 0 && (
+          <details style={{ marginTop: 8 }}>
+            <summary className="mg-faint">Not copied ({skipped.length})</summary>
+            <ul className="mg-faint" style={{ fontSize: 13, paddingLeft: 18 }}>
+              {skipped.map((r, i) => (
+                <li key={i}>
+                  {r.type} {r.name || "@"} → {r.value}: {r.reason}
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function DnsMoveResult({ result }: { result: Record<string, unknown> }) {
+  const ns = Array.isArray(result.nameservers) ? (result.nameservers as string[]) : [];
+  const failed = Array.isArray(result.failed) ? (result.failed as string[]) : [];
+  return (
+    <section className="mg-panel">
+      <div className="mg-panel-head">
+        <h2>Next: switch the nameservers</h2>
+      </div>
+      <div className="mg-panel-pad mg-stack">
+        <p style={{ margin: 0 }}>
+          {Number(result.created ?? 0)} record(s) added, {Number(result.existing ?? 0)} already there.
+        </p>
+        {failed.length > 0 && (
+          <ul style={{ margin: 0, paddingLeft: 18, color: "var(--red)" }}>
+            {failed.map((f, i) => (
+              <li key={i}>{f}</li>
+            ))}
+          </ul>
+        )}
+        {ns.length > 0 ? (
+          <p style={{ margin: 0 }}>
+            At your domain registrar, replace the nameservers with: <code>{ns.join(", ")}</code>. Then run &quot;Check nothing was lost&quot; on the Domains page.
+          </p>
+        ) : (
+          <p className="mg-faint" style={{ margin: 0 }}>Vercel shows the nameservers to use under Domains in its dashboard.</p>
+        )}
+      </div>
+    </section>
+  );
+}
 
 function StepsAndNotes({ plan, notesKey, notesTitle }: { plan: Record<string, unknown>; notesKey: string; notesTitle: string }) {
   const steps = Array.isArray(plan.steps) ? (plan.steps as string[]) : [];

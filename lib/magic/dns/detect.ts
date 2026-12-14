@@ -92,3 +92,25 @@ export async function resolveDmarc(domain: string): Promise<string[]> {
   if (body.Status !== 0) return [];
   return (body.Answer ?? []).filter((a) => a.type === TYPE_CODES.TXT).map((a) => a.data.replace(/^"|"$/g, ""));
 }
+
+const LABEL_RE = /^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?$/;
+
+/**
+ * Records at <rel>.<apex>, where <rel> may contain underscore labels
+ * (resend._domainkey, _dmarc, _vercel). The apex is validated as a host name
+ * and every relative label separately; the resolver host stays fixed.
+ */
+export async function resolveAt(apex: string, rel: string, type: keyof typeof TYPE_CODES): Promise<string[]> {
+  const host = normalizeHostname(apex);
+  if (!host) throw new Error("Invalid domain name");
+  const labels = rel ? rel.toLowerCase().split(".") : [];
+  if (labels.length > 4 || !labels.every((l) => LABEL_RE.test(l))) throw new Error("Invalid record name");
+  const url = new URL(RESOLVER);
+  url.searchParams.set("name", [...labels, host].join("."));
+  url.searchParams.set("type", type);
+  const res = await fetch(url, { headers: { accept: "application/dns-json" }, signal: AbortSignal.timeout(TIMEOUT_MS), cache: "no-store", redirect: "error" });
+  if (!res.ok) throw new Error(`DNS lookup failed (${res.status})`);
+  const body = (await res.json()) as DohResponse;
+  if (body.Status !== 0) return [];
+  return (body.Answer ?? []).filter((a) => a.type === TYPE_CODES[type]).map((a) => a.data.replace(/^"|"$/g, "").replace(/\.$/, ""));
+}
