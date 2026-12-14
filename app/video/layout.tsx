@@ -5,7 +5,7 @@ import { requireVideoStaff } from "@/lib/video/server";
 export const metadata: Metadata = { title: "Video editor · Guestlist Social" };
 
 export default async function VideoLayout({ children }: { children: React.ReactNode }) {
-  await requireVideoStaff();
+  const access = await requireVideoStaff();
   return (
     <div className="min-h-screen bg-zinc-50 text-zinc-900">
       <header className="sticky top-0 z-20 border-b border-zinc-200 bg-white/90 backdrop-blur">
@@ -21,6 +21,7 @@ export default async function VideoLayout({ children }: { children: React.ReactN
             <NavLink href="/video/clients">Clients</NavLink>
             <NavLink href="/video/styles">Styles</NavLink>
             <NavLink href="/video/music">Music</NavLink>
+            {access.role === "admin" && <NavLink href="/video/costs">Costs</NavLink>}
           </nav>
           <Link href="/app/dashboard" className="ml-auto text-sm text-zinc-500 hover:text-zinc-900">
             ← Back to Guestlist

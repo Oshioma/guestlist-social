@@ -90,3 +90,19 @@ def test_purge_deletes_original_only_when_expired(clips):
     supa2.tables["video_assets"]["a1"]["retain_until"] = "2999-01-01T00:00:00+00:00"  # kept longer
     jobs.run_one(supa2, row2)
     assert supa2.removed == []
+
+
+def test_out_of_credit_fails_at_once_with_the_plain_message(monkeypatch):
+    from gl_video.vision import GEMINI_OUT_OF_CREDIT, OutOfCredit
+
+    supa = FakeSupa({})
+    row = setup(supa, "7/p1/x.mp4", kind="analyse", attempts=1)
+
+    def spent(job):
+        raise OutOfCredit('{"error": {"code": 429, "quotaId": "PerDay"}}')
+    monkeypatch.setitem(jobs.HANDLERS, "analyse", spent)
+    jobs.run_one(supa, row)
+    j = supa.tables["video_jobs"]["j1"]
+    assert j["status"] == "failed"                       # not retried: retrying can't help
+    assert j["message"] == GEMINI_OUT_OF_CREDIT
+    assert j["error"].splitlines()[0] == GEMINI_OUT_OF_CREDIT and "PerDay" in j["error"]

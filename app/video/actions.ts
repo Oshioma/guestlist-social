@@ -208,6 +208,34 @@ export async function retryAnalysis(assetId: string): Promise<Result> {
   return { ok: true };
 }
 
+// Re-run every file in a project whose analysis failed (e.g. after Gemini
+// ran out of credit and billing has been sorted).
+export async function retryFailedAnalyses(projectId: string): Promise<Result<{ count: number }>> {
+  await staff();
+  const supabase = await createClient();
+  const { data: assets } = await supabase
+    .from("video_assets")
+    .select("id")
+    .eq("project_id", projectId)
+    .eq("status", "ready")
+    .is("analysed_at", null);
+  const ids = (assets ?? []).map((a) => a.id);
+  if (ids.length === 0) return { ok: true, count: 0 };
+  const admin = createAdminClient();
+  for (const id of ids) {
+    const { error } = await admin.rpc("video_enqueue_job", {
+      p_kind: "analyse",
+      p_dedupe: `analyse:${id}`,
+      p_project: projectId,
+      p_asset: id,
+    });
+    if (error) return { ok: false, error: error.message };
+  }
+  await pokeVideoWorker();
+  revalidatePath(`/video/projects/${projectId}`);
+  return { ok: true, count: ids.length };
+}
+
 // Turn a file another 90° clockwise (camera held sideways and the automatic
 // check got it wrong). The worker turns its thumbnails, resets the automatic
 // framing and re-makes any reels that use it.

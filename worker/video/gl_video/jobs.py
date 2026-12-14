@@ -16,7 +16,7 @@ import traceback
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
-from . import orient
+from . import costs, orient
 from .media import MediaError, make_proxy, make_thumbnail, probe
 from .pipeline import (
     ConfigError,
@@ -33,6 +33,7 @@ from .produce import (
     handle_transcribe,
 )
 from .trends import handle_trends
+from .vision import OutOfCredit
 
 log = logging.getLogger("gl_video")
 
@@ -137,14 +138,16 @@ HANDLERS: dict[str, Callable[[Job], None]] = {
 def _fail(job: Job, err: Exception) -> None:
     supa = job.supa
     row = job.row
-    permanent = isinstance(err, (MediaError, ConfigError))
+    permanent = isinstance(err, (MediaError, ConfigError, OutOfCredit))
     out_of_attempts = row["attempts"] >= row["max_attempts"]
     friendly = str(err) if permanent else "Processing failed. We'll retry automatically."
     if permanent or out_of_attempts:
         if not permanent:
             friendly = "Processing failed after several attempts. Try again, or re-export the file."
         supa.update("video_jobs", {"id": job.id}, {
-            "status": "failed", "error": str(err)[:2000], "message": friendly, "locked_at": None,
+            # First line is what people see; Google's own words follow for staff.
+            "status": "failed", "error": "\n".join(filter(None, [str(err), getattr(err, "detail", "")]))[:2000],
+            "message": friendly, "locked_at": None,
         })
         if row.get("asset_id") and row["kind"] == "ingest":
             supa.update("video_assets", {"id": row["asset_id"]}, {"status": "failed", "error": friendly})
@@ -159,6 +162,8 @@ def _fail(job: Job, err: Exception) -> None:
 def run_one(supa, row: dict) -> None:
     job = Job(supa, row)
     handler = HANDLERS.get(row["kind"])
+    costs.take()  # start this job's tally from zero
+    started = time.monotonic()
     try:
         if not handler:
             raise MediaError(f"Unknown job kind {row['kind']}")
@@ -169,6 +174,8 @@ def run_one(supa, row: dict) -> None:
     except Exception as err:  # noqa: BLE001 — every failure is recorded on the job
         log.error("job %s (%s) failed: %s\n%s", job.id, row["kind"], err, traceback.format_exc())
         _fail(job, err)
+    finally:
+        costs.save(supa, row, time.monotonic() - started)
 
 
 def drain(supa, worker_id: str | None = None, max_seconds: float = 3300, kinds: list[str] = KINDS) -> int:
