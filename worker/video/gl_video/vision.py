@@ -23,6 +23,8 @@ from typing import Protocol
 
 import requests
 
+from . import costs
+
 log = logging.getLogger("gl_video")
 
 GENERIC_CATEGORIES = [
@@ -207,6 +209,9 @@ class GeminiVision:
             um = data.get("usageMetadata") or {}
             self.usage["input_tokens"] += int(um.get("promptTokenCount") or 0)
             self.usage["output_tokens"] += int(um.get("candidatesTokenCount") or 0)
+            costs.record("gemini", self.model, input_tokens=int(um.get("promptTokenCount") or 0),
+                         output_tokens=int(um.get("candidatesTokenCount") or 0) + int(um.get("thoughtsTokenCount") or 0),
+                         cache_read_tokens=int(um.get("cachedContentTokenCount") or 0))
             cands = data.get("candidates") or []
             if not cands:
                 raise RuntimeError(f"Gemini returned no answer: {json.dumps(data)[:300]}")
