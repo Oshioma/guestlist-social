@@ -519,7 +519,19 @@ export function formatBytes(bytes: number): string {
 }
 
 // Job errors are written for engineers; keep the first line, drop tracebacks.
+export const GEMINI_OUT_OF_CREDIT =
+  "Gemini (footage analysis) has run out of credit. Add billing or raise the limit for this API key at aistudio.google.com, then press Retry on the clips.";
+
+// Gemini said its quota/credit is spent (new worker message, or the raw
+// "Gemini 429 … exceeded your current quota" from before it existed).
+export function isOutOfCredit(error: string | null | undefined): boolean {
+  if (!error) return false;
+  return error.startsWith("Gemini (footage analysis) has run out of credit") ||
+    (/Gemini 429/.test(error) && /quota|billing/i.test(error));
+}
+
 export function friendlyJobError(error: string): string {
+  if (isOutOfCredit(error)) return GEMINI_OUT_OF_CREDIT;
   const first = error.split("\n")[0].trim();
   return first.length > 160 ? `${first.slice(0, 157)}…` : first;
 }
