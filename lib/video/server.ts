@@ -487,6 +487,7 @@ export async function listProjectReels(
       src_end_s: Number(d.src_end_s),
       role: (d.text_overlay as { role?: string } | null)?.role ?? null,
       text: (d.text_overlay as { text?: string } | null)?.text?.trim() || null,
+      beat: (d.text_overlay as { beat?: string } | null)?.beat?.trim() || null,
       enhance: (d.enhance ?? {}) as Record<string, boolean>,
       description: seg?.description ?? null,
       shot_type: seg?.shot_type ?? null,
