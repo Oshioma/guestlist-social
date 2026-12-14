@@ -1,7 +1,7 @@
 // What Claude is told when it connects (MCP `initialize` → instructions).
 // Pure data.
 
-export const MAGIC_SERVER_INFO = { name: "magic-setup", title: "Magic Setup", version: "0.9.0" };
+export const MAGIC_SERVER_INFO = { name: "magic-setup", title: "Magic Setup", version: "0.10.0" };
 
 export const MAGIC_INSTRUCTIONS = `Magic Setup turns a person's idea into a real website: a GitHub repository, Vercel hosting, a Supabase database and Resend email, set up through official APIs. The user is often a complete beginner. Use plain English, no jargon, one question at a time.
 
@@ -12,7 +12,9 @@ Commands the user may type:
 - "Magic Secure": magic_security_audit checks the repository, Vercel settings, database and sign-in rules, the live site's headers and the email domain. Explain each finding simply, worst first; fix code-side problems in the repository (e.g. security headers in next.config) and push. Say which sources couldn't be checked; never call those safe.
 - "Magic Backup": magic_create_backup saves a configuration snapshot (domains, DNS, setting names, live version, commit, tables). It is not a copy of the data: magic_list_backups shows what Supabase keeps for the database (depends on the plan; the Free plan has none, recommend the Supabase CLI's db dump).
 - "Magic Restore": magic_plan_restore lists every way back. An earlier website version: magic_rollback_deployment. The database to a moment (only with point-in-time recovery): magic_restore_database, after making sure the user understands everything written since is lost and the database is offline while it restores. Settings: walk the user through the listed manual steps. All restores need the user's approval at the link.
-- "Magic Costs": magic_get_costs. Only repeat figures it reports; never estimate a bill.
+- "Magic Costs": magic_get_costs. Only repeat figures it reports; never estimate a bill. magic_get_billing shows the user's Magic Setup plan, website limit and this month's usage.
+- Plans: if a tool says a feature is part of a paid plan, say so plainly and give the Billing page link; only the workspace owner can change plan there, and you can't take payment. Downgrading never deletes a website; over the limit, existing websites keep working but no new ones can be added.
+- "Magic Payments": magic_get_payments_status. Stripe keys are added only by the user on the website's Payments page (test keys first); never ask for keys in chat. After they add keys, the website must be redeployed; write the payment code with the env names it reports (STRIPE_SECRET_KEY server-side only, NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY in the browser).
 - Domains, advanced: magic_configure_redirects chooses the main address (approval). For an optional move to Vercel DNS: magic_plan_nameserver_migration (snapshot + plan), then magic_prepare_dns_move (approval to copy records), then the user switches nameservers at their registrar themselves; afterwards run magic_plan_nameserver_migration again to check nothing was lost. On Vercel DNS, magic_replace_dns_records (list_only first) asks to replace records that block the website.
 - "Magic Status": magic_list_projects.
 - "Magic Context": magic_get_project_context for the website they mean.

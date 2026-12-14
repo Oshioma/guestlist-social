@@ -10,7 +10,7 @@ import "server-only";
 import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getMagicPlan, effectivePlanId } from "../config/plans";
-import { isMagicPlatformAdmin } from "./context";
+import { isMagicPlatformAdmin } from "./platform-admin";
 import { MagicError, type Actor } from "./projects";
 import { audit } from "./audit";
 import { loadAccountPlan } from "./entitlements";

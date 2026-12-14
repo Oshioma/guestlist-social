@@ -18,7 +18,7 @@ own accounts**.
 | Cron | Supabase `pg_cron` + `pg_net` calling `/api/cron/*` with `CRON_SECRET` | Same pattern (user preference: cron on Supabase). Retention runs in pg_cron directly; the workflow tick (Stage 6) calls `/api/magic/cron/tick`. |
 | Rate limiting / bot guard | `check_rate_limit()` RPC, honeypot + timing, Turnstile | Reused. |
 | Form drafts | `lib/draft-storage.ts`, cleared on sign-out | Reused via `useDraft` (never passwords or card details). |
-| Billing | Stripe + `lib/billing/plans.ts` for Guestlist | Separate `lib/magic/config/plans.ts`; Stripe in Stage 9. |
+| Billing | Stripe + `lib/billing/plans.ts` for Guestlist | Separate `lib/magic/config/plans.ts`; same Stripe account, Magic's own prices + webhook (Stage 9, §7f). |
 
 Nothing in Guestlist Social was removed or redesigned. Shared files touched:
 `middleware.ts` (a `/magic` branch + matcher), `app/post-login/page.tsx` (honour a
@@ -359,6 +359,15 @@ and `costs.ts`; the calls in `server/dns.ts`, `security.ts`, `backups.ts` and
   time. Daily pg_cron `magic-retention-daily` prunes old snapshots in SQL.
 * **Costs**: only provider-reported figures (Vercel FOCUS charges by project
   tag, domain prices); everything else is a plan name or a link.
+
+## 7f. Commercial (Stage 9)
+
+* **Plan**: `effectivePlanId(account.plan_id, subscription)` in `config/plans.ts` is the only rule (paid while entitled, complimentary until `comp_until`, else the account row). `server/entitlements.ts` loads it for every front door and holds `billingLive()` / `requireFeature()`.
+* **Billing** (`server/billing.ts`): Checkout and the portal with Magic's own Stripe client (shared key, fetch HTTP client). The webhook (`/api/magic/stripe/webhook` → `handleWebhookRequest`) verifies the signature, records a receipt per event id in `magic_webhook_events` (provider `stripe_magic`), re-reads the subscription from Stripe, ignores non-Magic prices and unknown customers, and writes `magic_subscriptions`. It is the only writer of a paid entitlement.
+* **Gates**: `requireFeature(actor, feature)` at the top of the service function (so web and MCP behave the same), before any provider call. Monitoring is filtered in `runScheduledHealthChecks`.
+* **Usage**: `audit()` maps successful actions to usage events (`usageEventFor`), so every path is counted once; `server/usage.ts` reads them.
+* **Support** (`server/support.ts`, platform admins): search, account view, comp plans, retry failed setups as the original customer; each call audits into the customer's log with actor `admin`.
+* **Customer Stripe** (`server/payments.ts`, `payments-rules.ts`): keys pasted on the Payments tab, verified against `api.stripe.com/v1/account`, written to Vercel with `setProjectEnv`; `magic_provider_resources` (provider `stripe`, type `account`) keeps only id, name and mode.
 
 ## 8. Project intelligence
 

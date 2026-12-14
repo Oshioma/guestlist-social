@@ -260,19 +260,10 @@ async function syncSubscriptionById(subscriptionId: string, eventCreated: number
   const metaAccount = typeof sub.metadata?.magic_account_id === "string" ? sub.metadata.magic_account_id : null;
   const { data: byCustomer } = await admin.from("magic_subscriptions").select(SUB_COLUMNS).eq("stripe_customer_id", customer).maybeSingle<SubRow>();
 
-  // The customer Magic created for an account is the anchor. Metadata alone
-  // (without the matching customer row) never moves a plan onto an account.
-  let row = byCustomer;
-  if (!row && metaAccount) {
-    const existing = await loadSub(metaAccount);
-    if (existing && !existing.stripe_customer_id) {
-      row = existing; // account row exists without a customer yet (shouldn't happen; checkout creates it first)
-    } else if (!existing) {
-      return { status: "ignored", note: "unknown account" };
-    } else {
-      return { status: "ignored", note: "customer does not match the account" };
-    }
-  }
+  // The customer Magic created for an account (saved before checkout starts)
+  // is the only anchor. Metadata alone never moves a plan onto an account:
+  // anyone with access to the shared Stripe account could set it.
+  const row = byCustomer;
   if (!row) return { status: "ignored", note: "not a Magic customer" };
   if (metaAccount && metaAccount !== row.account_id) return { status: "ignored", note: "account mismatch" };
 
@@ -310,4 +301,32 @@ async function syncSubscriptionById(subscriptionId: string, eventCreated: number
     });
   }
   return { status: "processed", accountId: row.account_id };
+}
+
+/**
+ * The whole webhook request: configuration, signature, size, idempotent
+ * processing. The route only turns the result into a response.
+ */
+export async function handleWebhookRequest(req: Request): Promise<{ status: number; body: Record<string, unknown> }> {
+  if (!process.env.STRIPE_SECRET_KEY || !process.env.MAGIC_STRIPE_WEBHOOK_SECRET) {
+    return { status: 503, body: { error: "Magic billing is not configured." } };
+  }
+  const signature = req.headers.get("stripe-signature");
+  if (!signature) return { status: 400, body: { error: "Missing signature." } };
+  const raw = await req.text();
+  if (raw.length > 1_000_000) return { status: 413, body: { error: "Payload too large." } };
+  let event: Stripe.Event;
+  try {
+    event = await verifyMagicWebhook(raw, signature);
+  } catch {
+    return { status: 400, body: { error: "Invalid signature." } };
+  }
+  try {
+    const result = await handleMagicStripeEvent(event, raw);
+    return { status: 200, body: { received: true, result: result.status } };
+  } catch (e) {
+    // 500 so Stripe redelivers; processing is idempotent per event id.
+    console.error("[magic/stripe/webhook] handler error:", e instanceof Error ? e.message : e);
+    return { status: 500, body: { error: "Handler error." } };
+  }
 }

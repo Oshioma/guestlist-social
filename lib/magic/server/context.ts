@@ -119,12 +119,4 @@ export async function getMagicContextForAction(): Promise<MagicContext | null> {
 }
 
 /** Platform-operator check for /magic/admin. Fails closed. */
-export async function isMagicPlatformAdmin(userId: string): Promise<boolean> {
-  try {
-    const admin = createAdminClient();
-    const { data } = await admin.from("magic_platform_admins").select("user_id").eq("user_id", userId).maybeSingle();
-    return !!data;
-  } catch {
-    return false;
-  }
-}
+export { isMagicPlatformAdmin } from "./platform-admin";

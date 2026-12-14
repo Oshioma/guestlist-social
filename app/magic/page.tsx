@@ -6,6 +6,7 @@ import { ProviderGlyph, Brand } from "./_components/Brand";
 import { MAGIC_PROVIDERS } from "@/lib/magic/config/providers";
 import { MAGIC_PLANS, formatPlanPrice } from "@/lib/magic/config/plans";
 import { getMagicUser } from "@/lib/magic/server/context";
+import { billingLive } from "@/lib/magic/server/entitlements";
 
 export const dynamic = "force-dynamic";
 
@@ -342,8 +343,10 @@ export default async function MagicLanding() {
               ))}
             </div>
             <p className="mg-faint" style={{ marginTop: 14 }}>
-              Paid plans open during early access. Magic never upgrades you, or any connected platform, without your
-              explicit approval.
+              {billingLive()
+                ? "Paid plans are billed monthly through Stripe; change or cancel any time, and downgrading never deletes a website."
+                : "Paid plans open during early access."}{" "}
+              Magic never upgrades you, or any connected platform, without your explicit approval.
             </p>
           </div>
         </section>
