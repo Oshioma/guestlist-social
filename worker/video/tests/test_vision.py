@@ -101,3 +101,40 @@ def test_configured_model_first_and_clear_error_when_none_left(monkeypatch):
     except RuntimeError as err:
         assert "GEMINI_MODEL" in str(err) and "not found" in str(err)
     assert len(sess.calls) == 3
+
+
+def _quota(qid):
+    return Resp(429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED",
+                                "message": "You exceeded your current quota, please check your plan and billing details.",
+                                "details": [{"violations": [{"quotaId": qid}]}]}})
+
+
+def test_spent_credit_fails_at_once_with_a_plain_message(monkeypatch):
+    from gl_video.vision import GEMINI_OUT_OF_CREDIT, OutOfCredit
+
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    sess = FakeSession([_quota("GenerateRequestsPerDayPerProjectPerModel-FreeTier")])
+    v = GeminiVision(api_key="k", model="m", session=sess)
+    try:
+        v.describe([frames("s1")], {})
+        raise AssertionError("should have failed")
+    except OutOfCredit as err:
+        assert str(err) == GEMINI_OUT_OF_CREDIT and "PerDay" in err.detail
+    assert len(sess.calls) == 1                     # no pointless retries
+
+
+def test_per_minute_limit_is_retried(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    sess = FakeSession([_quota("GenerateRequestsPerMinutePerProjectPerModel"), ok([item("s1")])])
+    out = GeminiVision(api_key="k", model="m", session=sess).describe([frames("s1")], {})
+    assert [d.id for d in out] == ["s1"] and len(sess.calls) == 2
+
+
+def test_out_of_credit_rules():
+    from gl_video.vision import out_of_credit
+
+    assert out_of_credit(429, '{"message": "Quota exceeded", "quotaId": "PerDay"}')
+    assert out_of_credit(403, '{"message": "Billing account disabled"}')
+    assert not out_of_credit(429, '{"message": "Quota exceeded", "quotaId": "PerMinute"}')
+    assert not out_of_credit(503, "quota")
+    assert not out_of_credit(403, "permission denied")

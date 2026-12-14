@@ -136,6 +136,34 @@ class _ModelGone(Exception):
     """Gemini answered 404: this model name isn't available (any more)."""
 
 
+GEMINI_OUT_OF_CREDIT = (
+    "Gemini (footage analysis) has run out of credit. Add billing or raise the limit "
+    "for this API key at aistudio.google.com, then press Retry on the clips."
+)
+
+
+class OutOfCredit(Exception):
+    """Gemini's quota or credit is spent. Retrying won't help until billing
+    is sorted, so the job fails at once with a plain message."""
+
+    def __init__(self, detail: str = ""):
+        super().__init__(GEMINI_OUT_OF_CREDIT)
+        self.detail = detail
+
+
+def out_of_credit(status: int, text: str) -> bool:
+    """A 429 (or billing 403) that means "spent", not "slow down". Per-minute
+    rate limits clear on their own and are retried instead."""
+    t = text.lower().replace(" ", "")
+    if status == 403:
+        return "billing" in t
+    if status != 429:
+        return False
+    if "perminute" in t and "perday" not in t:
+        return False
+    return any(k in t for k in ("quota", "billing", "credit", "prepay", "resource_exhausted"))
+
+
 def _google_message(r) -> str:
     try:
         return str(r.json().get("error", {}).get("message") or r.text)[:300]
@@ -196,6 +224,8 @@ class GeminiVision:
             r = self.s.post(url, json=body, headers={"x-goog-api-key": self.key}, timeout=180)
             if r.status_code == 404:
                 raise _ModelGone(_google_message(r))
+            if out_of_credit(r.status_code, r.text):
+                raise OutOfCredit(r.text[:500])
             if r.status_code in (429, 500, 502, 503, 504):
                 last_err = RuntimeError(f"Gemini {r.status_code}: {r.text[:300]}")
                 time.sleep(min(30, 2 ** attempt * 2))

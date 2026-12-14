@@ -13,11 +13,12 @@ import {
   listStylePresets,
   listMusicTracks,
 } from "@/lib/video/server";
-import { formatDuration, friendlyJobError, type AnalysisReport, type PlanSummary } from "@/lib/video/types";
+import { formatDuration, friendlyJobError, isOutOfCredit, type AnalysisReport, type PlanSummary } from "@/lib/video/types";
 import AutoRefresh from "../../_components/AutoRefresh";
 import { Card, ProjectStatusPill, secondaryBtn } from "../../_components/ui";
 import FootageUploader from "./FootageUploader";
 import AssetGrid from "./AssetGrid";
+import CreditBanner from "./CreditBanner";
 import FootageBrowser from "./FootageBrowser";
 import RecheckButton from "./RecheckButton";
 import ReelPlan from "./ReelPlan";
@@ -57,6 +58,13 @@ export default async function VideoProjectPage({ params }: { params: Promise<{ i
   const matching = jobs.some((j) => j.kind === "match");
   const matchFailed = failedJobs.find((j) => j.kind === "match");
   const analysedCount = assets.filter((a) => a.analysed_at).length;
+  const busyAssets = new Set(jobs.map((j) => j.asset_id));
+  const outOfCredit = new Set(
+    failedJobs
+      .filter((j) => (j.kind === "analyse" || j.kind === "orient") && isOutOfCredit(j.error) && !busyAssets.has(j.asset_id))
+      .map((j) => j.asset_id)
+      .filter((id) => assets.some((a) => a.id === id && !a.analysed_at))
+  ).size;
   const planning = jobs.some((j) => j.kind === "plan");
   const canPlan = Boolean(report && reportCurrent) && !matching && analysing.length === 0 && !planning;
   const blockedReason =
@@ -106,6 +114,8 @@ export default async function VideoProjectPage({ params }: { params: Promise<{ i
           Edit brief
         </Link>
       </div>
+
+      <CreditBanner projectId={project.id} count={outOfCredit} />
 
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
