@@ -138,6 +138,11 @@ export default async function ConnectPage({ searchParams }: { searchParams: Prom
                   {p.id === "vercel" && vercelConns.length > 0 && <VercelDetails connections={vercelConns} canWrite={ctx.canWrite} />}
                   {p.id === "supabase" && supabaseConns.length > 0 && <SupabaseDetails connections={supabaseConns} canWrite={ctx.canWrite} />}
                   {p.id === "resend" && resendConn && <ResendDetails connection={resendConn} canWrite={ctx.canWrite} />}
+                  {p.id === "stripe" && (
+                    <p className="mg-faint" style={{ marginTop: 6 }}>
+                      Stripe is set up per website: open a website, go to <strong>Payments</strong> and paste your keys there.
+                    </p>
+                  )}
                   {conn && ctx.mode === "advanced" && (
                     <p className="mg-faint" style={{ marginTop: 6 }}>
                       Scopes: <code>{conn.scopes.join(", ") || "—"}</code> · verified {formatDate(conn.last_verified_at)}
@@ -145,7 +150,11 @@ export default async function ConnectPage({ searchParams }: { searchParams: Prom
                   )}
                 </div>
                 <div style={{ textAlign: "right" }}>
-                  {conn?.status === "connected" ? (
+                  {p.id === "stripe" ? (
+                    <span className="mg-badge plain" title="Add Stripe keys on a website's Payments page">
+                      Per website
+                    </span>
+                  ) : conn?.status === "connected" ? (
                     <span className="mg-badge ok">{conn.external_account_name ?? "Connected"}</span>
                   ) : available && ctx.canWrite ? (
                     <a className="mg-btn mg-btn-sm mg-btn-primary" href={`/api/magic/oauth/${p.id}/start`}>

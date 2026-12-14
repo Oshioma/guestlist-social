@@ -69,9 +69,13 @@ const REQUIREMENTS: Record<MagicProviderId, Requirement> = {
     implemented: true,
   },
   stripe: {
-    env: ["MAGIC_STRIPE_CONNECT_CLIENT_ID"],
-    steps: ["Optional integration. Planned for Stage 9; no action needed yet."],
-    implemented: false,
+    // Customers add their own keys per website (no Connect OAuth app needed).
+    env: [],
+    steps: [
+      "Nothing to register: each customer pastes their own Stripe keys on a website's Payments page.",
+      "Magic checks them with Stripe and saves them on that website's Vercel project; Magic never stores them.",
+    ],
+    implemented: true,
   },
 };
 

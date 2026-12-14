@@ -86,6 +86,9 @@ export const MAGIC_TOOLS: readonly MagicToolInfo[] = [
   t("magic_restore_database", "Maintenance", 8.5, "sensitive", "Ask the user to approve restoring the database to an earlier moment (point-in-time recovery)."),
   t("magic_get_costs", "Maintenance", 8.5, "read", "Costs the providers actually report (never estimated)."),
   t("magic_security_audit", "Maintenance", 8.5, "read", "Audit security settings across services."),
+  // Account & payments (Stage 9)
+  t("magic_get_billing", "Account", 9, "read", "The workspace's Magic plan, its limits, what it includes and this month's usage."),
+  t("magic_get_payments_status", "Payments", 9, "read", "Whether a website has Stripe keys set up (mode and account name, never the keys) and where to add them."),
 ];
 
 /** Natural-language entry points and the tools they map to. */
@@ -97,7 +100,8 @@ export const MAGIC_COMMANDS: readonly { phrase: string; does: string; tools: str
   { phrase: "Magic Backup", does: "Back up supported resources", tools: ["magic_create_backup", "magic_list_backups"] },
   { phrase: "Magic Restore", does: "Restore supported resources", tools: ["magic_plan_restore", "magic_rollback_deployment", "magic_restore_database"] },
   { phrase: "Magic Secure", does: "Audit security", tools: ["magic_security_audit", "magic_check_database_security"] },
-  { phrase: "Magic Costs", does: "Review costs", tools: ["magic_get_costs"] },
+  { phrase: "Magic Costs", does: "Review costs", tools: ["magic_get_costs", "magic_get_billing"] },
+  { phrase: "Magic Payments", does: "Set up Stripe payments", tools: ["magic_get_payments_status"] },
   { phrase: "Magic Domain", does: "Manage domains", tools: ["magic_detect_dns_provider", "magic_connect_domain", "magic_check_dns", "magic_configure_redirects", "magic_plan_nameserver_migration"] },
   { phrase: "Magic Email", does: "Configure emails", tools: ["magic_configure_email", "magic_verify_email_domain"] },
   { phrase: "Magic Clone", does: "Clone a project", tools: ["magic_create_project"] },
@@ -111,7 +115,7 @@ export function toolsAvailableAtStage(stage: number): MagicToolInfo[] {
 }
 
 /** Current build stage of the MCP server. Bumped as stages ship. */
-export const MAGIC_MCP_LIVE_STAGE = 8.5;
+export const MAGIC_MCP_LIVE_STAGE = 9;
 
 /** Display a stage number: 7.5 is "7b" (email, after domains), 8.5 is "8b". */
 export function stageLabel(stage: number): string {

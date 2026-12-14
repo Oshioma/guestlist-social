@@ -7,6 +7,7 @@
 // magic_backups is service-role written; every query is scoped by account_id.
 
 import "server-only";
+import { requireFeature } from "./entitlements";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { supabaseRequest, SupabaseApiError } from "../providers/supabase/api";
 import { apexDomain } from "../domains";
@@ -93,6 +94,7 @@ async function currentConfiguration(actor: Actor, projectId: string): Promise<Co
 /** Save a Magic configuration snapshot (no values of secret settings are ever stored). */
 export async function createConfigSnapshot(actor: Actor, projectId: string): Promise<MagicBackupView> {
   assertWrite(actor);
+  requireFeature(actor, "backups");
   await getProject(actor, projectId);
   const snap = await currentConfiguration(actor, projectId);
   const admin = createAdminClient();
@@ -217,6 +219,7 @@ export async function planRestore(actor: Actor, projectId: string, opts: { snaps
 
 export async function requestPitrRestore(actor: Actor, projectId: string, input: { targetUnix: number }): Promise<{ approval: ApprovalRow; reused: boolean }> {
   assertWrite(actor);
+  requireFeature(actor, "backups");
   await getProject(actor, projectId);
   const db = await dbBackups(actor, projectId);
   if (!db.info || !db.ref) throw new MagicError("validation", db.problem ?? "This website doesn't have a database.");

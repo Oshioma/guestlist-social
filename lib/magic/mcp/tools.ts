@@ -62,6 +62,8 @@ import { listDnsConflicts, planNameserverMove, requestDnsZonePrep, requestRecord
 import { runSecurityAudit } from "../server/security";
 import { createConfigSnapshot, listBackups, planRestore, requestPitrRestore } from "../server/backups";
 import { getCosts } from "../server/costs";
+import { requireFeature, getBillingSummary } from "../server/entitlements";
+import { getPaymentsStatus } from "../server/payments";
 import { formatMoney } from "../costs";
 import { MAGIC_MCP_LIVE_STAGE, MAGIC_TOOLS } from "./catalog";
 import { ToolError, type ToolDef, type ToolOutput } from "./jsonrpc";
@@ -417,6 +419,7 @@ const updateContextTool: Tool = {
   readOnly: false,
   handler: async (args: { projectId: string } & Record<string, unknown>, ctx) => {
     const { projectId: id, ...patch } = args;
+    requireFeature(ctx.actor, "project_memory");
     const context = await updateProjectContext(ctx.actor, id, patch);
     return { text: `Saved. Notes are now at version ${context.version}.`, data: { context } };
   },
@@ -1543,6 +1546,51 @@ const getCostsTool: Tool = {
   },
 };
 
+const getBillingTool: Tool = {
+  name: "magic_get_billing",
+  title: "Plan and usage",
+  description:
+    "The workspace's Magic Setup plan: websites used against the limit, which features it includes, subscription status and this month's usage. Plan changes happen only on the Billing page, by the workspace owner; Claude can't change the plan or take payment. Read-only.",
+  input: z.object({}),
+  scope: "magic:read",
+  readOnly: true,
+  handler: async (_args: Record<string, never>, ctx) => {
+    const b = await getBillingSummary(ctx.actor);
+    const lines = [
+      `Plan: ${b.plan.name} (${b.plan.priceMonthlyUsd === 0 ? "free" : `$${b.plan.priceMonthlyUsd}/month`}). Websites: ${b.projects} of ${b.plan.maxProjects}.`,
+      b.overLimit ? `Over the website limit by ${b.overLimit}: existing websites keep working, but no new ones can be added until within the limit.` : null,
+      b.subscription ? `Subscription: ${b.subscription.status.replace("_", " ")}${b.subscription.renews ? `, ${b.subscription.cancelAtPeriodEnd ? "ends" : "renews"} ${b.subscription.renews.slice(0, 10)}` : ""}.` : null,
+      b.comp ? `Complimentary ${b.comp.plan} plan${b.comp.until ? ` until ${b.comp.until.slice(0, 10)}` : ""}.` : null,
+      b.billingLive ? null : "Paid plans aren't open yet, so every feature is available during early access.",
+      `Includes: ${b.features.join(", ")}.`,
+      b.locked.length ? `Not on this plan: ${b.locked.join(", ")}.` : null,
+      b.usage.length ? `This month: ${b.usage.map((u) => `${u.label} ${u.total}`).join("; ")}.` : "No usage recorded this month.",
+      `Change plan (owner only): ${ctx.origin}/magic/billing`,
+    ].filter(Boolean);
+    return { text: lines.join("\n"), data: b };
+  },
+};
+
+const getPaymentsStatusTool: Tool = {
+  name: "magic_get_payments_status",
+  title: "Payments status",
+  description:
+    "Whether a website has Stripe keys on its Vercel project: the Stripe account name, test or live mode and which setting names are present. Never returns keys. Keys are added only by a person on the website's Payments page; never ask the user to paste keys into the chat. Read-only.",
+  input: z.object({ projectId }),
+  scope: "magic:read",
+  readOnly: true,
+  handler: async (args: { projectId: string }, ctx) => {
+    const s = await getPaymentsStatus(ctx.actor, args.projectId);
+    const link = `${ctx.origin}/magic/projects/${args.projectId}/payments`;
+    const text = s.account
+      ? `Stripe is set up: ${s.account.name ?? "Stripe account"}, ${s.account.mode} mode (${s.account.keyKind}). Settings on Vercel: ${[...new Set(s.envNames.map((e) => e.name))].join(", ") || "none recorded"}. Change keys at ${link}`
+      : s.onVercel
+        ? `Stripe isn't set up for this website. The user adds their keys at ${link} (don't ask for keys in the chat). Test mode first.`
+        : `Stripe isn't set up, and the website isn't on Vercel yet. Put it on Vercel first, then add keys at ${link}.`;
+    return { text, data: { ...s, link } };
+  },
+};
+
 const IMPLEMENTED: Tool[] = [
   magicStart,
   getOnboardingStatus,
@@ -1597,6 +1645,8 @@ const IMPLEMENTED: Tool[] = [
   planRestoreTool,
   restoreDatabaseTool,
   getCostsTool,
+  getBillingTool,
+  getPaymentsStatusTool,
 ];
 
 /** Tools Claude sees: implemented AND live at the current stage per the catalogue. */
