@@ -58,7 +58,6 @@ import {
   saveProoferPostAction,
   updateProoferStatusAction,
   deleteProoferPostAction,
-  propagateProoferPlatformForwardAction,
   propagateProoferPillarForwardAction,
   addProoferCommentAction,
   toggleProoferCommentResolvedAction,
@@ -1243,26 +1242,11 @@ export default function ProoferBoard({
     setActivePlatformByDate((prev) => ({ ...prev, [dateKey]: platform }));
   }
 
+  // Switching format affects ONLY this date. It used to also copy the format
+  // to the same day in every later month, which silently pre-created Story
+  // posts (e.g. a 7-image carousel published as a single Story months later).
   function handlePlatformChange(dateKey: string, platform: ProoferPlatform) {
     setActivePlatform(dateKey, platform);
-    if (!clientId) return;
-    startTransition(async () => {
-      try {
-        await propagateProoferPlatformForwardAction(
-          clientId,
-          dateKey,
-          platform,
-          monthValues
-        );
-      } catch (err) {
-        notify(
-          err instanceof Error
-            ? err.message
-            : "Could not copy platform to future months.",
-          "error"
-        );
-      }
-    });
   }
 
   function handlePillarPropagation(
