@@ -13,7 +13,14 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 from . import analysis, matcher, orient, planner, styles
-from .vision import Description, GeminiVision, SegmentFrames, VisionProvider
+from .vision import (
+    ClaudeVision,
+    Description,
+    FallbackVision,
+    GeminiVision,
+    SegmentFrames,
+    VisionProvider,
+)
 
 log = logging.getLogger("gl_video")
 DERIVED = "video-derived"
@@ -28,9 +35,17 @@ class ConfigError(Exception):
 
 
 def default_vision() -> VisionProvider:
-    if not os.environ.get("GEMINI_API_KEY"):
-        raise ConfigError("Footage analysis isn't set up yet (GEMINI_API_KEY missing on the worker).")
-    return GeminiVision()
+    """Gemini (cheap, watches video) with Claude as the backup when Gemini is
+    out of quota or down. Either one alone works too."""
+    gemini = bool(os.environ.get("GEMINI_API_KEY"))
+    claude = bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
+    if gemini and claude:
+        return FallbackVision(GeminiVision(), ClaudeVision)
+    if gemini:
+        return GeminiVision()
+    if claude:
+        return ClaudeVision()
+    raise ConfigError("Footage analysis isn't set up yet (no GEMINI_API_KEY or ANTHROPIC_API_KEY on the worker).")
 
 
 def default_llm() -> matcher.LLM:

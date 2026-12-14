@@ -125,6 +125,16 @@ account), `VIDEO_CLAUDE_MODEL` (default `claude-opus-5-5`),
 (default `medium`, for planning), and `VIDEO_MAX_DESCRIBE_PER_FILE`
 (default 400 moments per file).
 
+**Claude backup for footage analysis.** When Gemini is out of quota (429)
+or down (5xx after retries), Claude looks at the same frames and gives the
+same answers, so uploads never stall. Gemini is skipped for 15 minutes after
+it runs out (`VIDEO_GEMINI_REST_S`), then tried again. Claude reads frames,
+not video, so the short-clip second look for unsure moments is skipped while
+it's covering. Model: `VIDEO_CLAUDE_VISION_MODEL` (default: `VIDEO_CLAUDE_MODEL`),
+effort `VIDEO_CLAUDE_VISION_EFFORT` (default `low`). Claude costs more per
+frame than Gemini, so keep Gemini billing on for big batches. With only one
+of the two keys set, that one is used on its own.
+
 ### Cost, roughly
 
 * **Gemini** sends 3 small frames per usable 1–6 s moment, batched 8 moments
