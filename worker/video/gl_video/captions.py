@@ -183,7 +183,8 @@ def _esc(text: str) -> str:
 
 
 def to_ass(lines: list[Line], style: str, width: int, height: int, font: str = "DejaVu Sans",
-           bold: bool = True, primary: str | None = None, accent: str | None = None) -> str:
+           bold: bool = True, primary: str | None = None, accent: str | None = None,
+           custom: dict | None = None) -> str:
     """ASS subtitles. `primary` (#RRGGBB) colours the box of "boxed"
     captions, `accent` the highlighted word of "karaoke"; defaults are a
     dark box and yellow."""
@@ -204,6 +205,21 @@ def to_ass(lines: list[Line], style: str, width: int, height: int, font: str = "
         border_style, outline, shadow, back = 1, max(1, size // 22), max(1, size // 18), "&H80000000"
     else:
         border_style, outline, shadow, back = 1, max(3, size // 11), max(1, size // 25), "&H80000000"
+    # The reel's own caption text style (font/weight come in as `font`/`bold`).
+    custom = custom or {}
+    spacing, align = 0, 2
+    if custom.get("size"):
+        size = int(size * float(custom["size"]))
+    if custom.get("letter_spacing"):
+        spacing = round(float(custom["letter_spacing"]) * size, 1)
+    if custom.get("colour"):
+        fore = ass_colour(custom["colour"])
+    if custom.get("case"):
+        upper = custom["case"] == "upper"
+    if custom.get("position") == "middle":
+        align, margin_v = 5, 0
+    elif custom.get("position") == "top":
+        align, margin_v = 8, int(height * 0.12)
     head = (
         "[Script Info]\nScriptType: v4.00+\nWrapStyle: 0\nScaledBorderAndShadow: yes\n"
         f"PlayResX: {width}\nPlayResY: {height}\n\n"
@@ -212,7 +228,7 @@ def to_ass(lines: list[Line], style: str, width: int, height: int, font: str = "
         "Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, "
         "MarginL, MarginR, MarginV, Encoding\n"
         f"Style: Cap,{font},{size},{fore},{hi},{edge},{back},"
-        f"{-1 if bold else 0},0,0,0,100,100,0,0,{border_style},{outline},{shadow},2,"
+        f"{-1 if bold else 0},0,0,0,100,100,{spacing},0,{border_style},{outline},{shadow},{align},"
         f"{int(width * 0.08)},{int(width * 0.08)},{margin_v},1\n\n"
         "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )

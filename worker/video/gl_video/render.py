@@ -20,6 +20,7 @@ levels the sound for social (-14 LUFS).
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import subprocess
@@ -34,10 +35,13 @@ from . import brand as brands
 from . import captions as caps
 from . import look as looks
 from . import orient
+from . import textstyle as textstyles
 from .brand import Brand
 from .look import Look
 from .media import MediaError, _ffmpeg_has_filter, _tonemap_chain
 from .music import MusicBed, mix_graph
+
+log = logging.getLogger("gl_video")
 
 SIZES = {"9:16": (1080, 1920), "1:1": (1080, 1080), "16:9": (1920, 1080)}
 FPS = 30
@@ -65,6 +69,7 @@ class Shot:
     audio: dict = field(default_factory=dict)     # keep, gain
     text: str | None = None
     text_pos: str = "top"    # top | bottom
+    text_style: dict = field(default_factory=dict)  # reel + shot text style (textstyle.clean)
     tail_s: float = 0.0      # footage available after end_s (lets a crossfade keep the cut point)
     asset_id: str = ""       # which footage file (for captions)
     rotation: int = 0        # turn the picture this far clockwise first (sideways camera)
@@ -262,6 +267,25 @@ def text_filter(text: str, out_w: int, out_h: int, pos: str, workdir: str, name:
             f":line_spacing={size // 4}{deco}:x=(w-text_w)/2:y={y}:fix_bounds=1")
 
 
+def styled_text_filter(shot: Shot, out_w: int, out_h: int, workdir: str, idx: int,
+                       look: Look, brand: Brand | None = None) -> str | None:
+    """The shot's text drawn as a PNG in its full style (font weight, letter
+    spacing, line height…) and laid over the picture. None if it can't be
+    drawn here (then plain drawtext is used)."""
+    if not _ffmpeg_has_filter("movie") or not _ffmpeg_has_filter("overlay"):
+        return None
+    style = textstyles.resolve(look.text_style, brand, reel=shot.text_style)
+    png = os.path.join(workdir, f"text{idx}.png")
+    try:
+        if not textstyles.render_png(shot.text or "", style, out_w, out_h, shot.text_pos, png):
+            return None
+    except Exception as err:  # noqa: BLE001 — fall back to plain text rather than fail the reel
+        log.warning("styled text failed, using plain text: %s", err)
+        return None
+    return (f"null[gltxtbase{idx}];movie=filename={png},format=rgba[gltxt{idx}];"
+            f"[gltxtbase{idx}][gltxt{idx}]overlay=0:0:format=auto")
+
+
 def _run(cmd: list[str], what: str) -> None:
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
@@ -303,7 +327,9 @@ def _finish(shot: Shot, raw: str, aspect: str, out_path: str, workdir: str, idx:
     chain.append(f"fps={FPS}")
     chain.extend(looks.grade_filters(look.grade))
     if shot.text:
-        tf = text_filter(shot.text, out_w, out_h, shot.text_pos, workdir, f"text{idx}", look.text_style, brand)
+        tf = styled_text_filter(shot, out_w, out_h, workdir, idx, look, brand)
+        if tf is None:
+            tf = text_filter(shot.text, out_w, out_h, shot.text_pos, workdir, f"text{idx}", look.text_style, brand)
         if tf:
             chain.append(tf)
     chain.append("format=yuv420p")
@@ -384,6 +410,7 @@ class CaptionJob:
     """Captions to burn in. `lines` is filled in by render_reel."""
     transcripts: dict[str, dict]
     style: str = "bold"
+    text: dict = field(default_factory=dict)   # the reel's own caption text style (settings.caption_text)
     lines: list = field(default_factory=list)
 
 
@@ -478,11 +505,15 @@ def render_reel(shots: list[Shot], aspect: str, out_path: str,
             if captions.lines:
                 ass = os.path.join(workdir, "captions.ass")
                 family, bold = brands.font_family(brand.font) if brand else ("DejaVu Sans", True)
+                own = textstyles.clean(captions.text)
+                if own.get("font") or own.get("weight"):
+                    family, bold = textstyles.caption_family(
+                        own.get("font") or (brand.font if brand else "classic"), own.get("weight", 700))
                 with open(ass, "w", encoding="utf-8") as fh:
                     fh.write(caps.to_ass(captions.lines, captions.style, out_w, out_h, font=family, bold=bold,
                                          primary=brand.primary if brand else None,
-                                         accent=brand.accent if brand else None))
-                fonts = f":fontsdir={brands.FONTS_DIR}" if brand and os.path.isdir(brands.FONTS_DIR) else ""
+                                         accent=brand.accent if brand else None, custom=own))
+                fonts = f":fontsdir={brands.FONTS_DIR}" if os.path.isdir(brands.FONTS_DIR) else ""
                 graph.append(f"{v}subtitles=filename={ass}{fonts}[vs]")
                 v = "[vs]"
 

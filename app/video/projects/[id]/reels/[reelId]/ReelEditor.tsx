@@ -37,6 +37,7 @@ import {
 } from "../../../../actions";
 import PostCaption from "../../../../_components/PostCaption";
 import ShotTextEditor from "../../../../_components/ShotTextEditor";
+import TextStylePanel from "../../../../_components/TextStylePanel";
 import TurnedVideo from "../../../../_components/TurnedVideo";
 import { Pill, inputCls, primaryBtn, secondaryBtn } from "../../../../_components/ui";
 import { useDraft } from "../../../../_components/useDraft";
@@ -219,6 +220,7 @@ export default function ReelEditor(props: Props) {
 
       <StylePanel reel={reel} styles={props.styles} busy={busy} run={run} />
       <ShotTextEditor reel={reel} busy={busy} />
+      <TextStylePanel reel={reel} busy={busy} />
       <PostCaption caption={reel.settings.post_caption} hashtags={reel.settings.hashtags} />
       <LookPanel reel={reel} styleLook={props.styleLook} busy={busy} run={run} />
       <MusicPanel reel={reel} music={props.music} busy={busy} run={run} />

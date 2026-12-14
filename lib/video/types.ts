@@ -1,5 +1,7 @@
 // Shared types + constants for the AI video editor (/video).
 
+import type { TypeStyle } from "./textStyle";
+
 export const ASPECTS = ["9:16", "1:1", "16:9"] as const;
 export type Aspect = (typeof ASPECTS)[number];
 
@@ -235,6 +237,7 @@ export type ShotView = {
   rotation: number;
   has_audio: boolean;
   text: string | null; // the on-screen line the style wrote for this shot
+  style: TypeStyle | null; // this shot's own text style (overrides the reel's)
   beat: string | null; // the style's story beat for this shot, e.g. "Hook"
 };
 
@@ -273,6 +276,9 @@ export type ReelView = {
     music_used?: { track_id: string; title: string; beat_sync: boolean; volume: number } | null;
     // Absent = follow the project.
     captions?: { enabled?: boolean; style?: CaptionStyle };
+    // How the story text and the spoken captions look (separately).
+    text_style?: TypeStyle;
+    caption_text?: TypeStyle;
     captions_used?: { style: CaptionStyle; lines: number } | null;
     caption_lines?: CaptionLine[];
     // Absent = follow the project.

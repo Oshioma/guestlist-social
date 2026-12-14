@@ -2,6 +2,7 @@ import "server-only";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { getMemberAccess, type MemberAccess } from "@/lib/auth/permissions";
+import { cleanStyle } from "./textStyle";
 import {
   BRAND_BUCKET,
   DERIVED_BUCKET,
@@ -487,6 +488,10 @@ export async function listProjectReels(
       src_end_s: Number(d.src_end_s),
       role: (d.text_overlay as { role?: string } | null)?.role ?? null,
       text: (d.text_overlay as { text?: string } | null)?.text?.trim() || null,
+      style: (() => {
+        const st = cleanStyle((d.text_overlay as { style?: unknown } | null)?.style);
+        return Object.keys(st).length ? st : null;
+      })(),
       beat: (d.text_overlay as { beat?: string } | null)?.beat?.trim() || null,
       enhance: (d.enhance ?? {}) as Record<string, boolean>,
       description: seg?.description ?? null,

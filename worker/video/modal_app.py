@@ -44,6 +44,11 @@ image = (
         " archivoblack/ArchivoBlack-Regular.ttf dmserifdisplay/DMSerifDisplay-Regular.ttf; do"
         " curl -fsSL -O https://raw.githubusercontent.com/google/fonts/main/ofl/$f; done"
     )
+    # Text styling: every font in each weight it offers (<key>-<weight>.ttf),
+    # drawn with Pillow; variable fonts are cut into fixed weights.
+    .pip_install("pillow>=11,<14", "fonttools>=4.50,<5")
+    .add_local_file("fonts_setup.py", "/root/fonts_setup.py", copy=True)
+    .run_commands("python /root/fonts_setup.py /opt/fonts")
     # Speech-to-text model for captions, baked into the image (no download per run).
     .env({"HF_HOME": "/opt/hf", "VIDEO_WHISPER_MODEL": "small"})
     .run_commands(
