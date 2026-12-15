@@ -12,7 +12,18 @@ import tempfile
 import zipfile
 from datetime import datetime, timezone
 
-from . import brand, captions, editor, look, music, orient, planner, render, styles
+from . import (
+    brand,
+    captions,
+    editor,
+    look,
+    music,
+    orient,
+    planner,
+    render,
+    styles,
+    textstyle,
+)
 from .media import MediaError
 
 log = logging.getLogger("gl_video")
@@ -119,6 +130,8 @@ def handle_render(job) -> None:
             has_audio=bool(a.get("has_audio")),
             crop=crop, enhance=d.get("enhance") or {}, audio=d.get("audio") or {},
             text=text, text_pos=pos,
+            text_style={**textstyle.clean(settings.get("text_style")),
+                        **textstyle.clean((d.get("text_overlay") or {}).get("style"))},
             tail_s=max(0.0, float(a.get("duration_s") or end) - end),
             asset_id=a["id"],
         ))
@@ -133,7 +146,8 @@ def handle_render(job) -> None:
 
     cap_job = None
     if cap_on:
-        cap_job = render.CaptionJob(transcripts=_transcripts(job, assets, decisions), style=cap_style)
+        cap_job = render.CaptionJob(transcripts=_transcripts(job, assets, decisions), style=cap_style,
+                                    text=textstyle.clean(settings.get("caption_text")))
 
     with tempfile.TemporaryDirectory() as tmp:
         reel_brand = _brand_for(supa, project, settings, tmp)

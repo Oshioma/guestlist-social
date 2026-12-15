@@ -6,6 +6,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getMemberAccess } from "@/lib/auth/permissions";
 import { pokeVideoWorker } from "@/lib/video/worker";
+import { cleanStyle } from "@/lib/video/textStyle";
 import {
   ASPECTS,
   BRAND_BUCKET,
@@ -1445,6 +1446,80 @@ export async function saveReelCaptions(input: z.input<typeof ReelCaptionsInput>)
   const { error } = await supabase.from("video_reels").update({ settings }).eq("id", reelId);
   if (error) return { ok: false, error: error.message };
   await reelChanged(reelId, reel.project_id);
+  return { ok: true };
+}
+
+const StyleObj = z.record(z.string(), z.unknown());
+const TextStylesInput = z.object({
+  reelId: z.string().uuid(),
+  text: StyleObj, // the whole reel's story text ({} = defaults)
+  caption: StyleObj, // the spoken captions ({} = defaults)
+  shots: z.array(z.object({ decisionId: z.string().uuid(), style: StyleObj.nullable() })).max(100),
+  remake: z.boolean().default(false),
+});
+
+const sameStyle = (a: unknown, b: unknown) => {
+  const norm = (v: unknown) => JSON.stringify(Object.entries(cleanStyle(v)).sort(([x], [y]) => x.localeCompare(y)));
+  return norm(a) === norm(b);
+};
+
+// How the reel's text looks: the story text for the whole reel, any shot's
+// own override, and the spoken captions (each separate). Only valid values
+// are kept (cleanStyle, same rules as the worker).
+export async function saveTextStyles(input: z.input<typeof TextStylesInput>): Promise<Result> {
+  await staff();
+  const parsed = TextStylesInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Check the text style" };
+  const { reelId, text, caption, shots, remake } = parsed.data;
+  const supabase = await createClient();
+  const { data: reel } = await supabase
+    .from("video_reels")
+    .select("id, project_id, status, settings")
+    .eq("id", reelId)
+    .maybeSingle();
+  if (!reel) return { ok: false, error: "Reel not found" };
+  if (reel.status === "queued" || reel.status === "rendering") {
+    return { ok: false, error: "Wait for this reel to finish being made, then change the text style." };
+  }
+  const { data: rows, error: rowsError } = await supabase
+    .from("video_edit_decisions")
+    .select("id, text_overlay")
+    .eq("reel_id", reelId);
+  if (rowsError) return { ok: false, error: rowsError.message };
+  const byId = new Map((rows ?? []).map((r) => [r.id, r]));
+  if (!shots.every((s) => byId.has(s.decisionId))) {
+    return { ok: false, error: "The shots changed while you were editing. Refresh the page and try again." };
+  }
+
+  let changed = false;
+  for (const s of shots) {
+    const overlay = { ...((byId.get(s.decisionId)?.text_overlay ?? {}) as Record<string, unknown>) };
+    const next = cleanStyle(s.style);
+    if (sameStyle(overlay.style, next)) continue;
+    if (Object.keys(next).length) overlay.style = next;
+    else delete overlay.style;
+    const { error } = await supabase.from("video_edit_decisions").update({ text_overlay: overlay }).eq("id", s.decisionId);
+    if (error) return { ok: false, error: error.message };
+    changed = true;
+  }
+
+  const before = (reel.settings ?? {}) as Record<string, unknown>;
+  const nextText = cleanStyle(text);
+  const nextCaption = cleanStyle(caption);
+  if (!sameStyle(before.text_style, nextText) || !sameStyle(before.caption_text, nextCaption)) {
+    const settings: Record<string, unknown> = { ...before, text_style: nextText, caption_text: nextCaption };
+    if (!Object.keys(nextText).length) delete settings.text_style;
+    if (!Object.keys(nextCaption).length) delete settings.caption_text;
+    const { error } = await supabase.from("video_reels").update({ settings }).eq("id", reelId);
+    if (error) return { ok: false, error: error.message };
+    changed = true;
+  }
+
+  if (changed) {
+    await logFeedback({ project_id: reel.project_id, reel_id: reelId, action: "text_styled", detail: { text: nextText, caption: nextCaption } });
+    await reelChanged(reelId, reel.project_id);
+  }
+  if (remake) return remakeReel(reelId);
   return { ok: true };
 }
 
