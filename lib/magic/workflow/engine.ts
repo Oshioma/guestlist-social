@@ -20,7 +20,7 @@
 import "server-only";
 import { randomBytes } from "node:crypto";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { getMagicPlan } from "../config/plans";
+import { loadAccountPlan } from "../server/entitlements";
 import { MagicError, getProject, type Actor, type ProjectRow } from "../server/projects";
 import { ProviderError } from "../providers/types";
 import { audit } from "../server/audit";
@@ -327,14 +327,15 @@ export async function getSetupStatus(actor: Actor, projectId: string): Promise<S
 async function engineActor(wf: WorkflowRow): Promise<Actor | null> {
   if (!wf.created_by) return null;
   const admin = createAdminClient();
-  const [{ data: m }, { data: account }, { data: sub }] = await Promise.all([
-    admin.from("magic_memberships").select("role").eq("account_id", wf.account_id).eq("user_id", wf.created_by).maybeSingle<{ role: string }>(),
-    admin.from("magic_accounts").select("plan_id").eq("id", wf.account_id).maybeSingle<{ plan_id: string }>(),
-    admin.from("magic_subscriptions").select("plan_id, status").eq("account_id", wf.account_id).maybeSingle<{ plan_id: string; status: string }>(),
-  ]);
-  if (!m || !account || (m.role !== "owner" && m.role !== "admin")) return null;
-  const planId = sub && (sub.status === "active" || sub.status === "trialing") ? sub.plan_id : account.plan_id;
-  return { accountId: wf.account_id, userId: wf.created_by, supabase: admin, plan: getMagicPlan(planId), canWrite: true, via: "system" };
+  const { data: m } = await admin
+    .from("magic_memberships")
+    .select("role")
+    .eq("account_id", wf.account_id)
+    .eq("user_id", wf.created_by)
+    .maybeSingle<{ role: string }>();
+  if (!m || (m.role !== "owner" && m.role !== "admin")) return null;
+  const plan = await loadAccountPlan(admin, wf.account_id);
+  return { accountId: wf.account_id, userId: wf.created_by, supabase: admin, plan, canWrite: true, via: "system" };
 }
 
 function errorMessage(e: unknown): string {

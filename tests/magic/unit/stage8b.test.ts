@@ -292,7 +292,7 @@ test("FOCUS charges: JSONL parsed, filtered to the project, summed by service", 
 // ── MCP ─────────────────────────────────────────────────────────────────────
 
 test("Stage 8b tools are live; approval tools write, read tools are read-only; inputs validated", () => {
-  assert.equal(MAGIC_MCP_LIVE_STAGE, 8.5);
+  assert.ok(MAGIC_MCP_LIVE_STAGE >= 8.5);
   const live = new Map(liveTools().map((t) => [t.name, t]));
   const read = ["magic_plan_nameserver_migration", "magic_security_audit", "magic_list_backups", "magic_plan_restore", "magic_get_costs"];
   const gated = ["magic_prepare_dns_move", "magic_replace_dns_records", "magic_configure_redirects", "magic_restore_database"];

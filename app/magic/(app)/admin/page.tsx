@@ -7,6 +7,10 @@ import { encryptionConfigured } from "@/lib/magic/crypto";
 import { magicSignupEnabled } from "@/lib/magic/server/flags";
 import { MAGIC_MCP_LIVE_STAGE } from "@/lib/magic/mcp/catalog";
 import { formatDate } from "../../_components/status";
+import Link from "next/link";
+import { platformMetrics } from "@/lib/magic/server/admin-metrics";
+import { billingLive, billingMissingEnv } from "@/lib/magic/server/entitlements";
+import { usageLabel } from "@/lib/magic/billing-rules";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Admin", robots: { index: false } };
@@ -47,8 +51,9 @@ export default async function MagicAdminPage() {
   if (!(await isMagicPlatformAdmin(ctx.user.id))) notFound();
 
   const admin = createAdminClient();
-  const [accounts, projectsByStatus, connectionsByProvider, workflowsByStatus, jobsByStatus, subsByPlan, failures, completed] =
+  const [metrics, accounts, projectsByStatus, connectionsByProvider, workflowsByStatus, jobsByStatus, subsByPlan, failures, completed] =
     await Promise.all([
+      platformMetrics(),
       admin.from("magic_accounts").select("id", { count: "exact", head: true }),
       countBy("magic_projects", "status"),
       countBy("magic_provider_connections", "provider"),
@@ -79,6 +84,65 @@ export default async function MagicAdminPage() {
           <h1>Magic administration</h1>
           <p>Platform-wide, aggregate view. Customer secrets are never shown here.</p>
         </div>
+        <Link className="mg-btn" href="/magic/admin/accounts">Support: find an account</Link>
+      </div>
+
+      <div className="mg-grid-3" style={{ marginBottom: 16 }}>
+        <div className="mg-panel mg-stat">
+          <div className="k">Monthly recurring revenue</div>
+          <div className="v">${metrics.revenue.mrrUsd.toLocaleString("en-US")}</div>
+          <div className="mg-faint">
+            {metrics.revenue.paying.builder} Builder · {metrics.revenue.paying.agency} Agency · list price, before tax and Stripe fees
+          </div>
+        </div>
+        <div className="mg-panel mg-stat">
+          <div className="k">Billing health</div>
+          <div className="v">{metrics.revenue.pastDue}</div>
+          <div className="mg-faint">
+            past due · {metrics.revenue.canceledLast30} cancelled in 30 days · {metrics.revenue.comped} complimentary
+          </div>
+        </div>
+        <div className="mg-panel mg-stat">
+          <div className="k">Billing</div>
+          <div className="v" style={{ fontSize: 20 }}>{billingLive() ? "Live" : "Not configured"}</div>
+          <div className="mg-faint">{metrics.webhookFailures} failed Stripe webhook{metrics.webhookFailures === 1 ? "" : "s"} in 30 days</div>
+        </div>
+      </div>
+
+      <div className="mg-grid-2" style={{ marginBottom: 16, alignItems: "start" }}>
+        <section className="mg-panel">
+          <div className="mg-panel-head"><h2>Funnel (accounts)</h2>{metrics.capped && <span className="mg-badge warn">Sampled</span>}</div>
+          <div className="mg-table-wrap">
+            <table className="mg-table">
+              <thead><tr><th>Stage</th><th>Accounts</th><th>From previous</th><th>From sign-up</th></tr></thead>
+              <tbody>
+                {metrics.funnel.map((f) => (
+                  <tr key={f.key}>
+                    <td>{f.label}</td>
+                    <td><strong>{f.count}</strong></td>
+                    <td className="mg-faint">{f.ofPrevious === null ? "—" : `${f.ofPrevious}%`}</td>
+                    <td className="mg-faint">{f.ofTop === null ? "—" : `${f.ofTop}%`}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+        <section className="mg-panel">
+          <div className="mg-panel-head"><h2>Usage, last 30 days</h2></div>
+          {metrics.usage30.length === 0 ? (
+            <div className="mg-empty">None yet.</div>
+          ) : (
+            <ul className="mg-list">
+              {metrics.usage30.map((u) => (
+                <li key={u.event} className="mg-spread">
+                  <span>{usageLabel(u.event)}</span>
+                  <span><strong>{u.total}</strong> <span className="mg-faint">· {u.accounts} account{u.accounts === 1 ? "" : "s"}</span></span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       </div>
 
       <div className="mg-grid-3" style={{ marginBottom: 16 }}>
@@ -125,6 +189,7 @@ export default async function MagicAdminPage() {
           <ul className="mg-list">
             <li className="mg-spread"><span>Public sign-up</span><span className={`mg-badge ${magicSignupEnabled() ? "ok" : ""}`}>{magicSignupEnabled() ? "Open" : "Closed"}</span></li>
             <li className="mg-spread"><span>Credential encryption key</span><span className={`mg-badge ${encryptionConfigured() ? "ok" : "warn"}`}>{encryptionConfigured() ? "Configured" : "Missing"}</span></li>
+            <li className="mg-spread"><span>Magic billing (Stripe)</span><span className={`mg-badge ${billingLive() ? "ok" : "warn"}`} title={billingMissingEnv().join(", ")}>{billingLive() ? "Live" : `Missing ${billingMissingEnv().join(", ")}`}</span></li>
             <li className="mg-spread"><span>MCP server</span><span className="mg-badge">{MAGIC_MCP_LIVE_STAGE >= 2 ? "Live" : "Not live (Stage 2)"}</span></li>
           </ul>
         </section>

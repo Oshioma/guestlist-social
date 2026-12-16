@@ -186,6 +186,13 @@ validated. The audit's live-site fetch only follows redirects between the websit
 bounded in size. A point-in-time restore is re-validated against Supabase's reported window when it runs. Audit
 sources that can't be read never resolve findings. All Stage 8b actions are rate limited per account.
 
+## Billing and support (Stage 9)
+
+* Paid entitlements are written only by the signed Magic webhook (own secret), and only for subscriptions on a Magic price whose customer is the one Magic created for that account. Metadata alone never moves a plan (the Stripe account is shared with Guestlist). Customers can't write `magic_subscriptions`, and since Stage 9 can update only their workspace `name` (previously an owner could set `magic_accounts.plan_id`).
+* Checkout and the portal are owner-only. Claude can read plan and usage but has no tool that changes plan or takes payment.
+* Support tools require `magic_platform_admins`; every view and action is written to the customer's activity log as `admin`, with the reason. Support never sees credentials, setting values or Stripe ids, and can't approve anything: a retried setup still sends approvals to the customer.
+* Customer Stripe keys: typed only into the website (password fields, never draft-saved, cleared after submit), checked against a fixed Stripe host, sent to Vercel (secret as `sensitive`) and never stored or logged by Magic. Live keys and replacing keys Magic didn't add each need an explicit tick.
+
 ## Rate limiting
 Postgres fixed-window limiter (`check_rate_limit`) on sign-up, sign-in and DNS
 lookups (web and MCP). Stage 2 adds: client registration 30/h per IP, token
@@ -195,7 +202,7 @@ fails open by design, so the per-grant limit is a safety valve, not a quota.
 
 ## Admin access
 Platform admins see aggregates and integration configuration status (env var
-**names**), never customer secrets. Privileged support operations (Stage 9) will
+**names**), never customer secrets. Privileged support operations (Stage 9) are
 be permission-checked and written to the audit log with `actor_type = 'admin'`.
 
 ## Retention and deletion

@@ -14,7 +14,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { getMagicPlan } from "../config/plans";
+import { loadAccountPlan, featureEnabled, requireFeature, billingLive } from "./entitlements";
 import {
   REPAIRS,
   areasForProblem,
@@ -286,6 +286,7 @@ export async function recentHealth(actor: Actor, projectId: string, maxAgeMs = 1
 export type RuntimeErrorsView = { deploymentId: string | null; linesRead: number; errors: RuntimeErrorGroup[]; note: string };
 
 export async function getRuntimeErrors(actor: Actor, projectId: string, opts: { deploymentId?: string | null } = {}): Promise<RuntimeErrorsView> {
+  requireFeature(actor, "advanced_diagnostics");
   const prod = await getProductionState(actor, projectId);
   if (!prod) throw new MagicError("validation", "This website isn't on Vercel yet.");
   const dep = opts.deploymentId ?? prod.currentId;
@@ -316,6 +317,7 @@ export type Diagnosis = {
 };
 
 export async function diagnose(actor: Actor, projectId: string, problem?: string | null): Promise<Diagnosis> {
+  requireFeature(actor, "advanced_diagnostics");
   const report = await runHealthCheck(actor, projectId);
   const areas = areasForProblem(problem);
   const focus = focusChecks(report.checks, areas);
@@ -369,6 +371,7 @@ export type RepairOutcome = {
  */
 export async function executeRepairs(actor: Actor, projectId: string, kinds: RepairKind[], opts: { origin: string; deploymentId?: string | null }): Promise<{ results: RepairOutcome[]; report: HealthReport }> {
   if (!actor.canWrite) throw new MagicError("forbidden", "Your role on this workspace can view but not change websites.");
+  requireFeature(actor, "magic_fix");
   const unique = [...new Set(kinds)].filter((k) => k in REPAIRS).slice(0, 6);
   if (!unique.length) throw new MagicError("validation", "Choose at least one repair.");
   const report = await runHealthCheck(actor, projectId);
@@ -450,31 +453,62 @@ const SCHEDULE_EVERY_MS = 24 * 3_600_000;
 /** Act for the account's owner, read-only: scheduled checks never change anything. */
 async function scheduledActor(accountId: string): Promise<Actor | null> {
   const admin = createAdminClient();
-  const [{ data: owner }, { data: account }] = await Promise.all([
-    admin.from("magic_memberships").select("user_id").eq("account_id", accountId).eq("role", "owner").limit(1).maybeSingle<{ user_id: string }>(),
-    admin.from("magic_accounts").select("plan_id").eq("id", accountId).maybeSingle<{ plan_id: string }>(),
+  const { data: owner } = await admin
+    .from("magic_memberships")
+    .select("user_id")
+    .eq("account_id", accountId)
+    .eq("role", "owner")
+    .limit(1)
+    .maybeSingle<{ user_id: string }>();
+  if (!owner) return null;
+  const plan = await loadAccountPlan(admin, accountId);
+  return { accountId, userId: owner.user_id, supabase: admin, plan, canWrite: false, via: "system" };
+}
+
+/** Accounts that may be on a plan with monitoring (paid, comped, or set on the account). */
+async function monitoringCandidateAccounts(): Promise<string[]> {
+  const admin = createAdminClient();
+  const paidPlans = ["builder", "agency"];
+  const [{ data: subs }, { data: comps }, { data: accounts }] = await Promise.all([
+    admin.from("magic_subscriptions").select("account_id").in("plan_id", paidPlans).in("status", ["active", "trialing", "past_due"]).limit(5000),
+    admin.from("magic_subscriptions").select("account_id").not("comp_plan_id", "is", null).limit(5000),
+    admin.from("magic_accounts").select("id").in("plan_id", paidPlans).limit(5000),
   ]);
-  if (!owner || !account) return null;
-  return { accountId, userId: owner.user_id, supabase: admin, plan: getMagicPlan(account.plan_id), canWrite: false, via: "system" };
+  const ids = new Set<string>();
+  for (const r of subs ?? []) ids.add(r.account_id as string);
+  for (const r of comps ?? []) ids.add(r.account_id as string);
+  for (const r of accounts ?? []) ids.add(r.id as string);
+  return [...ids];
 }
 
 /** Check live websites not checked in the last 24 hours, oldest first, within a time budget. */
 export async function runScheduledHealthChecks(opts: { budgetMs: number; limit?: number }): Promise<{ checked: number; failed: number }> {
   const started = Date.now();
   const cutoff = new Date(Date.now() - SCHEDULE_EVERY_MS).toISOString();
-  const { data } = await createAdminClient()
+  // Daily monitoring is a paid feature once billing is live. Narrow to
+  // accounts that might have it first, so free websites (oldest-checked
+  // first) can't crowd paying ones out of each run.
+  let eligible: string[] | null = null;
+  if (billingLive()) {
+    eligible = await monitoringCandidateAccounts();
+    if (!eligible.length) return { checked: 0, failed: 0 };
+  }
+  let query = createAdminClient()
     .from("magic_projects")
     .select("id, account_id")
     .in("status", ["active", "attention"])
-    .or(`health_checked_at.is.null,health_checked_at.lt.${cutoff}`)
-    .order("health_checked_at", { ascending: true, nullsFirst: true })
-    .limit(opts.limit ?? 10);
+    .or(`health_checked_at.is.null,health_checked_at.lt.${cutoff}`);
+  if (eligible) query = query.in("account_id", eligible.slice(0, 500));
+  const { data } = await query.order("health_checked_at", { ascending: true, nullsFirst: true }).limit(opts.limit ?? 10);
   let checked = 0;
   let failed = 0;
+  const actors = new Map<string, Actor | null>();
   for (const p of data ?? []) {
     if (Date.now() - started > opts.budgetMs) break;
-    const actor = await scheduledActor(p.account_id as string);
-    if (!actor) continue;
+    const accountId = p.account_id as string;
+    if (!actors.has(accountId)) actors.set(accountId, await scheduledActor(accountId));
+    const actor = actors.get(accountId);
+    if (!actor || !featureEnabled(actor.plan, "monitoring")) continue;
     try {
       await runHealthCheck(actor, p.id as string);
       checked++;

@@ -324,7 +324,7 @@ Note (not changed here): the older, non-Magic cron routes still accept a spoofab
 1. Merge: the migration applies automatically and schedules `magic-health-hourly` (needs pg_cron + `call_app_cron`, as for the workflow tick).
 2. Nothing to register. Uses the existing `CRON_SECRET`.
 
-## Stage 8b: DNS moves, redirects, security audit, backups, costs (this PR)
+## Stage 8b: DNS moves, redirects, security audit, backups, costs (PR #460, merged)
 
 | Item | Status | Notes |
 |---|---|---|
@@ -355,4 +355,44 @@ Note (not changed here): the older, non-Magic cron routes still accept a spoofab
 1. Merge: the migration applies automatically and schedules `magic-retention-daily` (pure SQL, needs pg_cron).
 2. Supabase OAuth scopes are fixed on the OAuth app itself: check it grants Database read + write (advisors, backups, PITR) and Auth read (sign-in settings). If they're added later, customers reconnect Supabase. Without them, those audit sources show "couldn't check" and backups show the permission message; nothing breaks.
 
-## Next: Stage 9
+## Stage 9: Commercial (this PR)
+
+Decisions: same Stripe account as Guestlist (shared `STRIPE_SECRET_KEY`) but Magic's own prices, webhook endpoint and signing secret; no trial; over the website limit = **block new, keep existing**.
+
+| Item | Status | Notes |
+|---|---|---|
+| One effective-plan rule (`effectivePlanId`): best of the paid subscription (while `active`/`trialing`/`past_due`), a support-granted complimentary plan (until its end date) and the account row. Used by the website, MCP, the workflow engine and scheduled checks (which previously ignored subscriptions) | 🧪 | Unit + e2e |
+| **Security fix**: owners could set `magic_accounts.plan_id` themselves through the owner update policy (it counted towards the plan). Now customers can update only `name` (column grant); plan ids are constrained | 🧪 | `stage9_commercial.sql` caught it |
+| Checkout (`startCheckout`): owner only; Stripe customer created once (idempotency key, `metadata.magic_account_id`) and saved before checkout; `mode: subscription` on the Magic price; subscription metadata; returns to `/magic/billing?checkout=…`. A paying account is sent to the portal instead, so nobody gets two subscriptions | 🧪 | |
+| Customer portal (`openPortal`): change plan, card, invoices, cancel | 🧪 | Portal configuration (which plans can be switched to) is set in Stripe's dashboard |
+| Webhook `/api/magic/stripe/webhook`: raw body + signature (`MAGIC_STRIPE_WEBHOOK_SECRET`), one receipt per event id (redelivery is a no-op; failed attempts retried), re-reads the subscription from Stripe (out-of-order safe), **only Magic prices**, and only via the customer Magic created (metadata alone never moves a plan); an old subscription's cancel can't undo a newer one; `invoice.payment_failed` → activity log | 🧪 | Guestlist's webhook ignores Magic's events (no `teamId`, unknown customer) |
+| Feature gating (`requireFeature`): diagnose + runtime errors (advanced diagnostics), Magic Fix, configuration snapshots + PITR (backups), daily monitoring (scheduled checks skip ineligible accounts, narrowed first so free sites can't crowd out paying ones), Claude writing project notes (project memory). **Off until billing is live** (nobody can upgrade yet) | 🧪 | Stopped before any provider call |
+| Website limit: existing websites keep working after a downgrade; a new one is refused until under the limit (a draft is resumed) | 🧪 | |
+| Usage: successful audited actions counted (`mcp:<tool>`, websites created, setups, deployments, repairs, snapshots, audits) in `magic_usage_events`; admin actions not counted; shown on Billing; pruned after 400 days | 🧪 | Informational: plans are flat-priced |
+| Billing page: real buttons (Choose / Switch / Cancel in billing / Manage billing), status (renews/ends, payment overdue), complimentary plan, over-limit notice, this month's activity, what the plan includes | 🧪 | Members see "Ask the owner" |
+| Admin: MRR (list price), paying by plan, past due, cancellations (30 days), complimentary count, failed webhooks, funnel (signed up → started → plan ready → setup completed → live → paying), usage (30 days) via `magic_usage_top` | 🧪 | Aggregates only |
+| Support tools (platform admins only): `/magic/admin/accounts` (search by name, id, website name/slug/domain), account view (members, plan, websites, setups, activity, usage; never credentials or Stripe ids), complimentary plan grant/revoke with a reason and optional end date, retry a failed setup (acts as the customer who started it; approvals go back to them). **Every view and action is logged in the customer's activity as "admin"**; drafts auto-save | 🧪 | |
+| Stripe for customer websites (optional): the owner pastes their keys on the website's **Payments** tab; shape + matching-mode checks, live keys need an explicit tick, existing keys Magic didn't add need a "replace" tick; checked with `GET https://api.stripe.com/v1/account` (401 rejects); saved on Vercel as `STRIPE_SECRET_KEY` (sensitive, production + preview) and `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`; Magic stores only the account id/name/mode; form is never draft-saved (password fields, cleared after submit) | 🧪 | Stripe Connect OAuth not used: Stripe marks it not recommended for new platforms |
+| Schema (`20261216_magic_commercial.sql`): complimentary plan columns, `stripe_price_id`, `canceled_at`, `last_event_at`, plan-id checks, usage bounds + index, `magic_usage_top()`, `magic_prune_usage()` + pg_cron `magic-usage-retention-daily` | 🧪 | Applies + replays; `stage9_commercial.sql` |
+| MCP live stage 9: read-only `magic_get_billing`, `magic_get_payments_status` (no tool takes keys or payment). Instructions v0.10.0 | 🧪 | |
+| Team invites (enforcing `maxMembers`, "team access") | ⬜ | Deferred: there is no invite flow yet |
+| Against real Stripe (test mode) | ⏳ | Needs the operator steps below; the e2e uses a fake Stripe API with real signature verification |
+
+### Verification run (Stage 9)
+
+* `npx tsc --noEmit`: clean · `npm run build`: success
+* `npm run test:magic`: 168/168 · `npm run test:magic:db`: 11 SQL suites pass (migrations apply + replay)
+* Service e2e (not committed): stage 9 20/20 (fake Stripe API with signed webhooks, fake Vercel); health 13/13, workflow 10/10, stage 8b 11/11, Vercel 14/14, Supabase 13/13 re-run
+
+### To activate Stage 9
+
+Nothing is charged and nothing is gated until all four billing variables are set.
+
+1. Merge: the migration applies automatically and schedules `magic-usage-retention-daily` (pure SQL, needs pg_cron).
+2. In Stripe (start in **test mode**): create a product "Magic Setup" with two monthly prices, Builder $19 and Agency $49. Put their ids in `MAGIC_STRIPE_PRICE_BUILDER` and `MAGIC_STRIPE_PRICE_AGENCY`.
+3. Add a webhook endpoint `https://<your domain>/api/magic/stripe/webhook` with events `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `customer.subscription.paused`, `customer.subscription.resumed`, `invoice.payment_failed`. Put its signing secret in `MAGIC_STRIPE_WEBHOOK_SECRET` (separate from Guestlist's `STRIPE_WEBHOOK_SECRET`).
+4. `STRIPE_SECRET_KEY` is shared with Guestlist. Configure the customer portal in Stripe (allow switching between the two Magic prices, cancellation at period end).
+5. Redeploy. The admin page shows "Magic billing (Stripe): Live". Test with Stripe's test card, then repeat steps 2–3 in live mode.
+6. Customer-site Stripe needs no operator setup.
+
+## Next: Stage 10 (Hardening)

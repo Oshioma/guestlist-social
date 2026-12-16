@@ -101,8 +101,8 @@ export const MAGIC_PROVIDERS: readonly MagicProviderInfo[] = [
     tier: "optional",
     plainEnglish: "Takes card payments on your website. Only needed if you sell something.",
     magicDoes: [
-      "Connects your Stripe account in test mode first",
-      "Adds the payment keys to your website securely",
+      "Checks your Stripe keys with Stripe, test mode first",
+      "Saves them on your website securely; Magic never keeps a copy",
     ],
     costNote: "Stripe has no monthly fee, but takes a fee from each payment you receive.",
     homepage: "https://stripe.com",

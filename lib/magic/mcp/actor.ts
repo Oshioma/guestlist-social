@@ -6,7 +6,8 @@
 
 import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { getMagicPlan } from "../config/plans";
+import { getMagicPlan, effectivePlanId, type SubscriptionLike } from "../config/plans";
+import { SUBSCRIPTION_PLAN_COLUMNS } from "../server/entitlements";
 import { hasScope } from "./oauth";
 import type { ValidatedToken } from "./store";
 import type { McpContext } from "./tools";
@@ -23,12 +24,12 @@ export async function loadMcpContext(token: ValidatedToken, origin: string): Pro
     admin.from("magic_accounts").select("plan_id").eq("id", token.accountId).maybeSingle<{ plan_id: string }>(),
     admin
       .from("magic_subscriptions")
-      .select("plan_id, status")
+      .select(SUBSCRIPTION_PLAN_COLUMNS)
       .eq("account_id", token.accountId)
-      .maybeSingle<{ plan_id: string; status: string }>(),
+      .maybeSingle<SubscriptionLike & object>(),
   ]);
   if (!membership || !account) return null;
-  const planId = sub && (sub.status === "active" || sub.status === "trialing") ? sub.plan_id : account.plan_id;
+  const planId = effectivePlanId(account.plan_id, sub);
   const roleCanWrite = membership.role === "owner" || membership.role === "admin";
   return {
     origin,

@@ -14,7 +14,8 @@ import { redirect } from "next/navigation";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { getMagicPlan, type MagicPlan } from "../config/plans";
+import { getMagicPlan, effectivePlanId, type MagicPlan, type SubscriptionLike } from "../config/plans";
+import { SUBSCRIPTION_PLAN_COLUMNS } from "./entitlements";
 
 export type MagicRole = "owner" | "admin" | "member";
 
@@ -73,11 +74,11 @@ const loadContext = cache(async (): Promise<MagicContext | null> => {
       .eq("user_id", user.id)
       .maybeSingle<{ role: MagicRole }>(),
     supabase.from("magic_accounts").select("name, plan_id").eq("id", accountId).maybeSingle<{ name: string; plan_id: string }>(),
-    supabase.from("magic_subscriptions").select("plan_id, status").eq("account_id", accountId).maybeSingle<{ plan_id: string; status: string }>(),
+    supabase.from("magic_subscriptions").select(SUBSCRIPTION_PLAN_COLUMNS).eq("account_id", accountId).maybeSingle<SubscriptionLike & object>(),
   ]);
   if (!membership || !account) throw new MagicNotReadyError("Your Magic account couldn't be loaded.");
 
-  const planId = sub && (sub.status === "active" || sub.status === "trialing") ? sub.plan_id : account.plan_id;
+  const planId = effectivePlanId(account.plan_id, sub);
   const mode = (await cookies()).get(MAGIC_MODE_COOKIE)?.value === "advanced" ? "advanced" : "simple";
 
   return {
@@ -118,12 +119,4 @@ export async function getMagicContextForAction(): Promise<MagicContext | null> {
 }
 
 /** Platform-operator check for /magic/admin. Fails closed. */
-export async function isMagicPlatformAdmin(userId: string): Promise<boolean> {
-  try {
-    const admin = createAdminClient();
-    const { data } = await admin.from("magic_platform_admins").select("user_id").eq("user_id", userId).maybeSingle();
-    return !!data;
-  } catch {
-    return false;
-  }
-}
+export { isMagicPlatformAdmin } from "./platform-admin";
