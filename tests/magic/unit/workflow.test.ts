@@ -85,3 +85,12 @@ test("Stage 6 tools are live; nothing 'sensitive' is advertised; apply_migration
   assert.equal(exec.scope, "magic:write");
   assert.equal(exec.readOnly, false);
 });
+
+test("retryDelayMs: never sooner than the provider asked, floored and capped", async () => {
+  const { retryDelayMs } = await import("@/lib/magic/workflow/logic");
+  assert.equal(retryDelayMs(1_000, 2_000, null), 2_000);
+  assert.equal(retryDelayMs(9_000, 2_000, {}), 9_000);
+  assert.equal(retryDelayMs(1_000, 2_000, { retryAfterMs: 120_000 }), 120_000);
+  assert.equal(retryDelayMs(1_000, 2_000, { retryAfterMs: "soon" }), 2_000);
+  assert.equal(retryDelayMs(1_000, 2_000, { retryAfterMs: 86_400_000 }), 15 * 60_000);
+});
