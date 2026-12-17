@@ -824,6 +824,7 @@ export async function checkEmail(actor: Actor, projectId: string, opts: { sendTe
 /** Send another test email (to the person asking, or the owner when Claude/setup asks). */
 export async function sendTestEmail(actor: Actor, projectId: string): Promise<EmailView> {
   assertWrite(actor);
+  await getProject(actor, projectId); // ownership first, so another workspace's id reads as "not found"
   const row = await loadRow(actor, projectId);
   if (!row) throw new MagicError("validation", "Set up email first.");
   if (row.status !== "verified") throw new MagicError("validation", "The domain isn't verified yet, so a test can't be sent. Add the DNS records first.");
