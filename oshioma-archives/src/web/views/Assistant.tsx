@@ -67,6 +67,10 @@ export default function Assistant({ summary }: { summary: Summary | null }) {
           )}
         </div>
         {browser?.error && <div className="notice bad" style={{ marginTop: 10 }}>{browser.error}</div>}
+        <p className="hint">
+          <b>Using Safari for Mode A?</b> You don't need this browser at all: log in to WHM in Safari as usual and download each backup into your
+          Downloads folder. The app picks it up from there. This built-in browser is only required for Mode B.
+        </p>
         <p className="hint" style={{ marginBottom: 0 }}>
           🔒 You log in yourself. Oshioma Archives never asks for, reads or stores your password, and never exports cookies or session tokens. The
           browser session lives only in memory and is discarded when the window closes.
@@ -167,8 +171,8 @@ function ModeA({ accounts, settings, refresh }: { accounts: Account[]; settings:
               <button className="btn small ghost" onClick={() => act("skip")}>Skip</button>
             </div>
             <p className="hint">
-              Tip: downloads made in the app's browser window are saved straight into the watch folder. You can also use Safari or Chrome — just save the
-              file into the watch folder.
+              Works in Safari: do these steps in Safari and let the backup download into your Downloads folder (the watch folder). Downloads made in the
+              app's own browser window are also saved there automatically.
             </p>
           </>
         ) : (

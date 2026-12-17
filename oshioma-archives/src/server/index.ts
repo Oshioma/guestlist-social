@@ -260,6 +260,15 @@ export function boot(opts: { watcher?: boolean } = {}) {
   if (opts.watcher !== false) startWatcher();
 }
 
+/** Open the dashboard in Safari (falls back to the default browser if Safari can't be used). */
+function openInSafari(url: string) {
+  const p = spawn("open", ["-a", "Safari", url], { stdio: "ignore", detached: true });
+  p.on("exit", (code) => {
+    if (code !== 0) spawn("open", [url], { stdio: "ignore", detached: true }).unref();
+  });
+  p.unref();
+}
+
 async function main() {
   boot();
   const app = createApp();
@@ -269,13 +278,13 @@ async function main() {
     console.log(`  Running at ${url}  (localhost only)`);
     console.log(`  Archive folder: ${DIRS.root}\n  Press Ctrl+C to quit.\n`);
     if (process.argv.includes("--open") && process.platform === "darwin") {
-      spawn("open", [url], { stdio: "ignore", detached: true }).unref();
+      openInSafari(url);
     }
   });
   server.on("error", (e: NodeJS.ErrnoException) => {
     if (e.code === "EADDRINUSE") {
       console.log(`Oshioma Archives already seems to be running at http://localhost:${PORT}`);
-      if (process.argv.includes("--open") && process.platform === "darwin") spawn("open", [`http://localhost:${PORT}`]);
+      if (process.argv.includes("--open") && process.platform === "darwin") openInSafari(`http://localhost:${PORT}`);
       process.exit(0);
     }
     throw e;
