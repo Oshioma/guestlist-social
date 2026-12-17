@@ -12,6 +12,7 @@
     "test:e2e:headed": "npx playwright test --headed",
     "test:magic": "node --conditions=react-server --import tsx --test tests/magic/unit/*.test.ts",
     "test:magic:db": "bash scripts/magic-test-db.sh",
+    "test:magic:e2e": "bash scripts/magic-test-e2e.sh",
     "test:video:db": "bash scripts/video-test-db.sh",
     "test:video:unit": "node --conditions=react-server --import tsx --test tests/video/unit/*.test.ts",
     "test:video:worker": "cd worker/video && python3 -m pytest -q"
