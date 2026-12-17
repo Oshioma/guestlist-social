@@ -193,6 +193,13 @@ sources that can't be read never resolve findings. All Stage 8b actions are rate
 * Support tools require `magic_platform_admins`; every view and action is written to the customer's activity log as `admin`, with the reason. Support never sees credentials, setting values or Stripe ids, and can't approve anything: a retried setup still sends approvals to the customer.
 * Customer Stripe keys: typed only into the website (password fields, never draft-saved, cleared after submit), checked against a fixed Stripe host, sent to Vercel (secret as `sensitive`) and never stored or logged by Magic. Live keys and replacing keys Magic didn't add each need an explicit tick.
 
+## Hardening (Stage 10)
+
+* **Tenant-isolation sweep** in CI: every live MCP tool is called by another workspace with this workspace's ids. Each must refuse as "not found" before doing anything else, return none of the other workspace's data, change none of its rows and never send its provider tokens. Ownership is checked first even in tools whose later lookups are forgiving, so a foreign id can't read as "nothing set up yet".
+* **Security headers** on `/magic/*` and `/api/magic/*` (`next.config.ts`): HSTS (2 years, subdomains), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, CSP `frame-ancestors 'none'; base-uri 'self'; object-src 'none'`, `Referrer-Policy: strict-origin-when-cross-origin` (`no-referrer` on the OAuth pages), `Permissions-Policy` turning off camera, microphone, geolocation and payment. A `script-src` policy needs per-request nonces and is not set yet.
+* **Retry-After is honoured** by the setup engine, so a rate-limited provider isn't hammered.
+* `magic_readiness()` (admin launch checklist) is service-role only and reports setting names, job names and counts, never values or customer data.
+
 ## Rate limiting
 Postgres fixed-window limiter (`check_rate_limit`) on sign-up, sign-in and DNS
 lookups (web and MCP). Stage 2 adds: client registration 30/h per IP, token
@@ -215,4 +222,4 @@ after 1 day, revoked tokens after 7 days, revoked grants after 90 days, and
 registered clients that never completed a grant after 30 days.
 
 ## Dependency scanning
-Run `npm audit --omit=dev` in CI (Stage 10 adds it as a required check).
+`npm audit --omit=dev` runs in the Magic CI workflow. It is informational for now: the outstanding advisories are in Next.js and other packages shared with Guestlist Social and need their own upgrade PR. Once that lands it should become a required check (`--audit-level=high`).

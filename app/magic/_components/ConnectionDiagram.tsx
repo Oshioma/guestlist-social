@@ -49,7 +49,7 @@ export function ConnectionDiagram() {
           <g key={n.id}>
             <rect x={n.x - 56} y={n.y - 26} width="150" height="52" rx="12" fill="#fff" stroke="#e6e2d9" />
             <text x={n.x - 40} y={n.y - 3} fontSize="14" fontWeight="600" fill="#1d1c1a">{n.label}</text>
-            <text x={n.x - 40} y={n.y + 14} fontSize="11.5" fill="#8a867e">{n.sub}</text>
+            <text x={n.x - 40} y={n.y + 14} fontSize="11.5" fill="#69655d">{n.sub}</text>
             <g className="mg-check" style={{ animationDelay: `${n.delay}s` }}>
               <circle cx={n.x + 74} cy={n.y} r="9" fill="#e4f2ec" />
               <path d={`M${n.x + 70} ${n.y} l3 3 l5 -6`} stroke="#0e7a5a" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />

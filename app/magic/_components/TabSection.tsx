@@ -38,7 +38,7 @@ export function TabSection<T>({
             {emptyBody}
           </div>
         ) : (
-          <div className="mg-table-wrap" style={{ marginTop: 12 }}>
+          <div className="mg-table-wrap" tabIndex={0} role="region" aria-label="Scrollable table" style={{ marginTop: 12 }}>
             <table className="mg-table">
               <thead>
                 <tr>

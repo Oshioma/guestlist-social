@@ -30,8 +30,9 @@ export default async function MagicAppLayout({ children }: { children: React.Rea
               <ModeToggle mode={ctx.mode} />
             </span>
             <details style={{ position: "relative" }}>
-              <summary className="mg-btn mg-btn-sm mg-btn-ghost" style={{ listStyle: "none" }} aria-label="Account menu">
+              <summary className="mg-btn mg-btn-sm mg-btn-ghost" style={{ listStyle: "none" }}>
                 {ctx.accountName}
+                <span className="sr-only"> — account menu</span>
               </summary>
               <div
                 className="mg-panel"

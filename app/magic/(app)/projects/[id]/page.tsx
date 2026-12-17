@@ -186,7 +186,7 @@ export default async function ProjectOverview({ params }: { params: Promise<{ id
           <div className="mg-panel-head">
             <h3>Recent activity</h3>
             <Link href={`/magic/projects/${project.id}/activity`} className="mg-faint">
-              All
+              View all
             </Link>
           </div>
           {activity.length === 0 ? (

@@ -13,6 +13,7 @@
     "test:magic": "node --conditions=react-server --import tsx --test tests/magic/unit/*.test.ts",
     "test:magic:db": "bash scripts/magic-test-db.sh",
     "test:magic:e2e": "bash scripts/magic-test-e2e.sh",
+    "test:magic:a11y": "bash scripts/magic-test-a11y.sh",
     "test:video:db": "bash scripts/video-test-db.sh",
     "test:video:unit": "node --conditions=react-server --import tsx --test tests/video/unit/*.test.ts",
     "test:video:worker": "cd worker/video && python3 -m pytest -q"
@@ -28,7 +29,7 @@
     "sharp": "^0.34.5",
     "stripe": "^22.4.0",
     "tus-js-client": "^4.3.1",
-    "zod": "^4.3.6"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@playwright/test": "^1.59.1",
@@ -36,6 +37,7 @@
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "axe-core": "^4.14.1",
     "tailwindcss": "^4",
     "tsx": "^4.23.15",
     "typescript": "^5"

@@ -369,6 +369,14 @@ and `costs.ts`; the calls in `server/dns.ts`, `security.ts`, `backups.ts` and
 * **Support** (`server/support.ts`, platform admins): search, account view, comp plans, retry failed setups as the original customer; each call audits into the customer's log with actor `admin`.
 * **Customer Stripe** (`server/payments.ts`, `payments-rules.ts`): keys pasted on the Payments tab, verified against `api.stripe.com/v1/account`, written to Vercel with `setProjectEnv`; `magic_provider_resources` (provider `stripe`, type `account`) keeps only id, name and mode.
 
+## 7g. Hardening (Stage 10)
+
+* **Ownership first.** Every tool and service that takes a website id loads it through `getProject(actor, id)` (account-scoped) before any forgiving lookup, so another workspace's id is always "not found".
+* **Retries.** Provider clients time out every request, retry reads on 5xx/short rate limits and never retry writes. The engine's retry delay is `retryDelayMs(backoff, floor, error)`: never sooner than the provider's Retry-After, at most 15 minutes. Stale job locks (5 minutes) are reclaimed by `magic_claim_jobs`.
+* **Batch writes.** Live deployment views record the provider's list with one upsert (`recordDeployments`).
+* **Launch readiness.** `lib/magic/server/readiness.ts` combines `magic_readiness()` (tables, pg_cron, Magic jobs) with setting names from the environment into the checklist on `/magic/admin`.
+* **Test harness.** `tests/magic/e2e/fake-postgrest.mjs` stands in for PostgREST + the bits of Supabase Auth the app uses, on a throwaway Postgres; the same harness backs the e2e suites and the accessibility run against a real `next build`.
+
 ## 8. Project intelligence
 
 `magic_project_context` (summary, architecture, decisions, known issues,

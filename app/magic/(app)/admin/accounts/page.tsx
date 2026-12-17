@@ -35,7 +35,7 @@ export default async function SupportAccountsPage({ searchParams }: { searchPara
         {rows.length === 0 ? (
           <div className="mg-empty">{q ? "No matching accounts." : "No accounts yet."}</div>
         ) : (
-          <div className="mg-table-wrap">
+          <div className="mg-table-wrap" tabIndex={0} role="region" aria-label="Scrollable table">
             <table className="mg-table">
               <thead>
                 <tr><th>Workspace</th><th>Account plan</th><th>Websites</th><th>Created</th></tr>

@@ -230,7 +230,7 @@ export default async function MagicLanding() {
               <span className="kicker">Before and after</span>
               <h2>The setup that stops most people, handled.</h2>
             </div>
-            <div className="mg-table-wrap">
+            <div className="mg-table-wrap" tabIndex={0} role="region" aria-label="Scrollable table">
               <table className="mg-compare">
                 <thead>
                   <tr>

@@ -43,7 +43,7 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
             <Link href="/magic/onboarding">Start your first website</Link>
           </div>
         ) : (
-          <div className="mg-table-wrap">
+          <div className="mg-table-wrap" tabIndex={0} role="region" aria-label="Scrollable table">
             <table className="mg-table">
               <thead>
                 <tr>

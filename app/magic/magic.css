@@ -8,15 +8,15 @@
   --surface: #ffffff;
   --ink: #1d1c1a;
   --ink-2: #55524c;
-  --ink-3: #8a867e;
+  --ink-3: #69655d; /* ≥4.5:1 on every Magic surface (WCAG AA) */
   --line: #e6e2d9;
   --line-2: #d8d3c8;
   --emerald: #0e7a5a;
   --emerald-ink: #0a5c44;
   --emerald-soft: #e4f2ec;
-  --violet: #6b5bd6;
+  --violet: #5b4bc4;
   --violet-soft: #efecfb;
-  --amber: #a86512;
+  --amber: #8f5510;
   --amber-soft: #fbf0df;
   --red: #b42318;
   --red-soft: #fdecea;
@@ -132,7 +132,7 @@
 .mg-nav a[aria-current="page"] { color: var(--ink); background: var(--bg-2); font-weight: 500; }
 .mg-topbar-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 .mg-mode { display: inline-flex; border: 1px solid var(--line-2); border-radius: 999px; padding: 2px; background: var(--surface); }
-.mg-mode button { border: 0; background: transparent; padding: 4px 10px; border-radius: 999px; font: 500 12px var(--font); color: var(--ink-2); cursor: pointer; }
+.mg-mode button { border: 0; background: transparent; padding: 6px 12px; min-height: 28px; border-radius: 999px; font: 500 12px var(--font); color: var(--ink-2); cursor: pointer; }
 .mg-mode button[aria-pressed="true"] { background: var(--ink); color: #fff; }
 .mg-main { padding: 28px 0 64px; }
 .mg-page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
@@ -308,3 +308,8 @@
   .mg *, .mg *::before, .mg *::after { animation: none !important; transition: none !important; }
   .mg-check { opacity: 1; }
 }
+
+/* Stage 10 accessibility: standalone text links (panel headers, form footers)
+   get a comfortable tap target (WCAG 2.5.8, at least 24×24px). */
+.mg-panel-head > a, .mg-spread > a { display: inline-flex; align-items: center; justify-content: center; min-height: 28px; min-width: 28px; padding: 2px 0; }
+.mg-table-wrap:focus-visible { outline-offset: -2px; }
