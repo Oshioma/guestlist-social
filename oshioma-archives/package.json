@@ -1,0 +1,36 @@
+{
+  "name": "oshioma-archives",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local backup management and digital preservation for cPanel/WHM accounts. Localhost only.",
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "app": "node scripts/launch.mjs",
+    "build": "npm run build:server && npm run build:web",
+    "build:server": "tsc -p tsconfig.server.json",
+    "build:web": "vite build --logLevel warn",
+    "dev:web": "vite",
+    "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "test": "node --test --test-concurrency=1 --import tsx test/*.test.ts",
+    "demo": "tsx scripts/seed-demo.ts && node scripts/launch.mjs --demo"
+  },
+  "dependencies": {
+    "csv-parse": "^5.6.0",
+    "express": "^4.21.2",
+    "playwright": "^1.49.0",
+    "tar": "^7.4.3"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/node": "^22.10.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3"
+  }
+}
