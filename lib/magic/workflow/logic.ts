@@ -68,6 +68,16 @@ export function classifyFailure(e: { name?: string; code?: string; kind?: string
   return "retry";
 }
 
+/**
+ * How long to wait before retrying a failed step: the engine's backoff, at
+ * least `floorMs`, and never sooner than the provider asked (Retry-After on a
+ * rate limit), capped at 15 minutes so a bad header can't park a setup.
+ */
+export function retryDelayMs(backoff: number, floorMs: number, e: { retryAfterMs?: unknown } | null | undefined): number {
+  const asked = typeof e?.retryAfterMs === "number" && Number.isFinite(e.retryAfterMs) ? e.retryAfterMs : 0;
+  return Math.min(Math.max(backoff, floorMs, asked), 15 * 60_000);
+}
+
 /** The workflow's status while a given step is in a given state. */
 export function workflowStatusFor(step: StepStatus): "running" | "retrying" | "failed" | WaitKind | "queued" {
   switch (step) {

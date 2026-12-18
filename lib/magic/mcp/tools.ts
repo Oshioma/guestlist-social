@@ -593,6 +593,9 @@ const getInfrastructureTool: Tool = {
   openWorld: true,
   timeoutMs: 25_000,
   handler: async (args: { projectId: string }, ctx) => {
+    // Ownership first: the lookups below swallow errors, so without this a
+    // website from another workspace would read as "nothing set up yet".
+    await getProject(ctx.actor, args.projectId);
     const [repo, hosting, db] = await Promise.all([
       getProjectRepository(ctx.actor, args.projectId).catch(() => null),
       getProjectHosting(ctx.actor, args.projectId, { live: true }).catch(() => null),
@@ -1002,7 +1005,8 @@ const verifyInfrastructureTool: Tool = {
   timeoutMs: 40_000,
   handler: async (args: { projectId: string }, ctx) => {
     if (!(await checkRateLimit(`magic-verify:${ctx.actor.accountId}`, 20, 600))) throw new ToolError("Checked very recently. Try again in a minute.");
-    const plan = await getProjectSafe(ctx, args.projectId);
+    // Strict ownership check (getProjectSafe would hide another workspace's id as "nothing set up").
+    const plan = (await getProject(ctx.actor, args.projectId)).setup_plan;
     const [repo, hosting, db, missing] = await Promise.all([
       getProjectRepository(ctx.actor, args.projectId, { live: true }).catch(() => null),
       getProjectHosting(ctx.actor, args.projectId, { live: true }).catch(() => null),

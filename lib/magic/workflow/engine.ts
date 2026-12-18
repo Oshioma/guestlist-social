@@ -26,7 +26,7 @@ import { ProviderError } from "../providers/types";
 import { audit } from "../server/audit";
 import { safeErrorMessage } from "../redact";
 import { STEP_DEFINITIONS, WORKFLOW_STATUS_COPY, backoffMs, stepsForPlan, type StepKey, type WorkflowStatus } from "./definition";
-import { DNS_TIMEOUT_COPY, WAIT_TIMEOUT_COPY, classifyFailure, finalStatus, isFinished, maxWaitMs, recheckDelayMs, workflowStatusFor, type StepOutcome, type StepStatus } from "./logic";
+import { DNS_TIMEOUT_COPY, WAIT_TIMEOUT_COPY, classifyFailure, finalStatus, isFinished, maxWaitMs, recheckDelayMs, retryDelayMs, workflowStatusFor, type StepOutcome, type StepStatus } from "./logic";
 import { STEP_RUNNERS, type StepRunner } from "./steps";
 
 export const SETUP_KIND = "initial_setup";
@@ -491,7 +491,7 @@ async function runJob(job: JobRow, overrides?: Partial<Record<StepKey, StepRunne
     const retry = classifyFailure(e as { code?: string; kind?: string }) === "retry" && attempts < step.max_attempts;
     await finishJob(job.id, "failed", message);
     if (retry) {
-      const wait = Math.max(backoffMs(attempts), 2_000);
+      const wait = retryDelayMs(backoffMs(attempts), 2_000, e as { retryAfterMs?: unknown });
       await patchStep(step, { status: "retrying", attempts, last_error: message, next_attempt_at: new Date(Date.now() + wait).toISOString() });
       await patchWorkflow(wf, { status: "retrying", last_error: message });
       await enqueue(wf, step.id, new Date(Date.now() + wait));

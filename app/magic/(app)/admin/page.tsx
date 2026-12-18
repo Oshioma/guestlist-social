@@ -11,6 +11,7 @@ import Link from "next/link";
 import { platformMetrics } from "@/lib/magic/server/admin-metrics";
 import { billingLive, billingMissingEnv } from "@/lib/magic/server/entitlements";
 import { usageLabel } from "@/lib/magic/billing-rules";
+import { launchReadiness } from "@/lib/magic/server/readiness";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Admin", robots: { index: false } };
@@ -51,8 +52,9 @@ export default async function MagicAdminPage() {
   if (!(await isMagicPlatformAdmin(ctx.user.id))) notFound();
 
   const admin = createAdminClient();
-  const [metrics, accounts, projectsByStatus, connectionsByProvider, workflowsByStatus, jobsByStatus, subsByPlan, failures, completed] =
+  const [readiness, metrics, accounts, projectsByStatus, connectionsByProvider, workflowsByStatus, jobsByStatus, subsByPlan, failures, completed] =
     await Promise.all([
+      launchReadiness(),
       platformMetrics(),
       admin.from("magic_accounts").select("id", { count: "exact", head: true }),
       countBy("magic_projects", "status"),
@@ -87,6 +89,28 @@ export default async function MagicAdminPage() {
         <Link className="mg-btn" href="/magic/admin/accounts">Support: find an account</Link>
       </div>
 
+      <section className="mg-panel" style={{ marginBottom: 16 }} aria-labelledby="ready-h">
+        <div className="mg-panel-head">
+          <h2 id="ready-h">Launch readiness</h2>
+          <span className={`mg-badge ${readiness.some((r) => r.state === "missing") ? "warn" : "ok"}`}>
+            {readiness.some((r) => r.state === "missing") ? `${readiness.filter((r) => r.state === "missing").length} to do` : "Ready"}
+          </span>
+        </div>
+        <ul className="mg-list">
+          {readiness.map((r) => (
+            <li key={r.key} className="mg-spread">
+              <span>
+                {r.label}
+                <span className="mg-faint" style={{ display: "block" }}>{r.detail}</span>
+              </span>
+              <span className={`mg-badge ${r.state === "ok" ? "ok" : r.state === "missing" ? "warn" : ""}`}>
+                {r.state === "ok" ? "Done" : r.state === "missing" ? "Missing" : "Optional"}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </section>
+
       <div className="mg-grid-3" style={{ marginBottom: 16 }}>
         <div className="mg-panel mg-stat">
           <div className="k">Monthly recurring revenue</div>
@@ -112,7 +136,7 @@ export default async function MagicAdminPage() {
       <div className="mg-grid-2" style={{ marginBottom: 16, alignItems: "start" }}>
         <section className="mg-panel">
           <div className="mg-panel-head"><h2>Funnel (accounts)</h2>{metrics.capped && <span className="mg-badge warn">Sampled</span>}</div>
-          <div className="mg-table-wrap">
+          <div className="mg-table-wrap" tabIndex={0} role="region" aria-label="Scrollable table">
             <table className="mg-table">
               <thead><tr><th>Stage</th><th>Accounts</th><th>From previous</th><th>From sign-up</th></tr></thead>
               <tbody>
@@ -197,7 +221,7 @@ export default async function MagicAdminPage() {
 
       <section className="mg-panel" style={{ marginTop: 16 }}>
         <div className="mg-panel-head"><h2>Integration activation</h2></div>
-        <div className="mg-table-wrap">
+        <div className="mg-table-wrap" tabIndex={0} role="region" aria-label="Scrollable table">
           <table className="mg-table">
             <thead>
               <tr><th>Provider</th><th>Status</th><th>Missing env (names)</th><th>Operator steps</th></tr>

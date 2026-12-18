@@ -355,7 +355,7 @@ Note (not changed here): the older, non-Magic cron routes still accept a spoofab
 1. Merge: the migration applies automatically and schedules `magic-retention-daily` (pure SQL, needs pg_cron).
 2. Supabase OAuth scopes are fixed on the OAuth app itself: check it grants Database read + write (advisors, backups, PITR) and Auth read (sign-in settings). If they're added later, customers reconnect Supabase. Without them, those audit sources show "couldn't check" and backups show the permission message; nothing breaks.
 
-## Stage 9: Commercial (this PR)
+## Stage 9: Commercial (PR #471, merged)
 
 Decisions: same Stripe account as Guestlist (shared `STRIPE_SECRET_KEY`) but Magic's own prices, webhook endpoint and signing secret; no trial; over the website limit = **block new, keep existing**.
 
@@ -382,7 +382,7 @@ Decisions: same Stripe account as Guestlist (shared `STRIPE_SECRET_KEY`) but Mag
 
 * `npx tsc --noEmit`: clean · `npm run build`: success
 * `npm run test:magic`: 168/168 · `npm run test:magic:db`: 11 SQL suites pass (migrations apply + replay)
-* Service e2e (not committed): stage 9 20/20 (fake Stripe API with signed webhooks, fake Vercel); health 13/13, workflow 10/10, stage 8b 11/11, Vercel 14/14, Supabase 13/13 re-run
+* Service e2e: stage 9 20/20 (fake Stripe API with signed webhooks, fake Vercel); health 13/13, workflow 10/10, stage 8b 11/11, Vercel 14/14, Supabase 13/13 re-run
 
 ### To activate Stage 9
 
@@ -395,4 +395,40 @@ Nothing is charged and nothing is gated until all four billing variables are set
 5. Redeploy. The admin page shows "Magic billing (Stripe): Live". Test with Stripe's test card, then repeat steps 2–3 in live mode.
 6. Customer-site Stripe needs no operator setup.
 
-## Next: Stage 10 (Hardening)
+## Stage 10: Hardening (this PR)
+
+Decisions: production changes are applied only with the operator's approval, one step at a time; the service e2e suites are committed and run in CI; sign-up is made launch-ready but **not** switched on (`MAGIC_SIGNUP_ENABLED` stays the operator's call).
+
+| Item | Status | Notes |
+|---|---|---|
+| Service e2e suites committed (`tests/magic/e2e/*.e2e.test.mts` + `fake-postgrest.mjs`), runner `npm run test:magic:e2e` (refuses non-local databases, resets the DB per suite) | 🧪 | Token-like test values are built at runtime |
+| CI: `.github/workflows/magic-tests.yml` runs type check, unit, database, e2e and accessibility jobs on every PR touching Magic (Postgres service container, no secrets, fakes only) | 🧪 | Screenshots uploaded as an artifact |
+| **Tenant-isolation sweep** (`isolation.e2e`): every live MCP tool (55) is called by workspace B with workspace A's website, approval, snapshot and setup ids, with arguments generated from each tool's own schema. Asserts: refused as "not found" (ownership checked before anything else), none of A's names/ids/domains in any response, none of A's rows changed (hash of 9 tables), A's provider tokens never sent, A's resources never touched. Plus services refuse A's approval/setup ids | 🧪 | Found 3 tools that answered "nothing set up yet" for another workspace's id (no data leaked): `magic_get_infrastructure`, `magic_verify_infrastructure`, `magic_send_test_email`. Fixed: ownership first |
+| Security headers on `/magic/*` and `/api/magic/*`: HSTS, `nosniff`, `X-Frame-Options: DENY`, CSP `frame-ancestors 'none'; base-uri 'self'; object-src 'none'`, `Referrer-Policy`, `Permissions-Policy` (camera, mic, geolocation, payment off) | 🧪 | No `script-src` (Next's inline scripts need nonces); no `form-action` (the OAuth consent redirect to Claude must work) |
+| **Failure recovery** (`recovery.e2e`): all four provider clients cut off a hung request, report it as a temporary outage and never repeat a write; reads ride out a brief 5xx; rate limits carry Retry-After. Engine: a worker that died mid-step is reclaimed after its lock goes stale and every step still runs once; a fresh lock is left alone; a provider that keeps failing stops at its attempt limit with a clear message and Resume starts afresh; a step that never answers is timed out and retried | 🧪 | **Fix**: retries after a rate limit now wait at least as long as the provider asked (`retryDelayMs`, capped at 15 min); previously the engine could retry within seconds and burn its attempts |
+| **Accessibility + phone size** (`npm run test:magic:a11y`): builds against the fake Supabase, seeds a signed-in workspace, and checks all 29 Magic pages at 390×844 and 1280×900 with axe-core (WCAG 2.1 A/AA), sideways scrolling, and tap-target size (24px); screenshots for review | 🧪 | First run: 100 problems. Fixed: text colour contrast (`--ink-3`, violet, amber darkened to ≥4.5:1), account menu label, keyboard-scrollable tables, small links and the mode toggle. Now clean |
+| Performance: 30 foreign-key indexes (lookups by connection, approval → step, job → step, token → client; cascades on account/connection delete). Live deployment views wrote up to 20 rows one request at a time; now one upsert. Hot pages (dashboard, website overview) already run their queries in parallel | 🧪 | `20261221_magic_hardening.sql` (additive, idempotent) |
+| Launch readiness on `/magic/admin`: database tables, every Magic pg_cron job present and active, `CRON_SECRET`, encryption key, CAPTCHA, providers, billing, sign-up switch. Names only, never values. `magic_readiness()` is service-role only | 🧪 | `stage10_hardening.sql` |
+| Sign-up: already rate-limited (5/h per IP, 3/h per email), CAPTCHA fails closed without a Turnstile secret, drafts keep name + email only (never the password) and clear on submit | 🧪 | Reviewed, no change needed |
+| `zod` updated within v4 for a memory-exhaustion advisory (every MCP input is validated with zod) | 🧪 | |
+| Next.js advisory (critical, `next` < 16.4.5) and other transitive advisories | ⬜ | Affects all of Guestlist Social, not just Magic: needs its own PR and a full-site check. `npm audit` runs in CI as information until then |
+| Against real provider accounts | ⏳ | Still mocked everywhere; see each stage's activation steps |
+
+### Verification run (Stage 10)
+
+* `npx tsc --noEmit`: clean · `npm run build`: success
+* `npm run test:magic`: 173/173 · `npm run test:magic:db`: 12 SQL suites pass (migrations apply + replay, incl. `stage10_hardening.sql`)
+* `npm run test:magic:e2e`: 11 suites, 135 tests pass (domains, email, github, health, **isolation**, **recovery**, stage8b, stage9, supabase, vercel, workflow)
+* `npm run test:magic:a11y`: 29 pages × 2 sizes, no serious/critical axe findings, no sideways scrolling, tap targets ≥24px
+* `next start` smoke: security headers present on `/magic`, `/magic/oauth/*` (`no-referrer`) and `/api/magic/*`; Guestlist pages unchanged
+
+### Production rollout checklist (each step needs the operator's yes)
+
+Read-only inspection of production on 2026-12-17: all 32 `magic_*` tables and 13 Magic functions present, pg_cron and `call_app_cron` present, all 8 Magic cron jobs scheduled. Nothing was changed.
+
+1. **Merge** → `db-migrations.yml` applies `20261221_magic_hardening.sql` (indexes + `magic_readiness()`; additive, no data change). If you'd rather apply it by hand first, say so and it will be done as a separate approved step.
+2. Open `/magic/admin` → **Launch readiness**: every non-optional row should say Done. Fix anything Missing (usually `CRON_SECRET`, Turnstile keys or a provider's app registration).
+3. Check Supabase Auth's email settings (custom SMTP and the confirmation email template) so sign-up confirmation emails are delivered from your domain.
+4. Set `MAGIC_SIGNUP_ENABLED=true` in Vercel and redeploy when you're ready to open sign-up.
+5. Optional: billing (Stage 9 activation steps).
+

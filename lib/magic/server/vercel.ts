@@ -357,30 +357,38 @@ function deploymentFromApi(d: VDeployment): DeploymentInfo {
   };
 }
 
+function deploymentRow(actor: Actor, projectId: string, connectionId: string, d: DeploymentInfo) {
+  return {
+    account_id: actor.accountId,
+    project_id: projectId,
+    provider: "vercel",
+    provider_deployment_id: d.id,
+    url: d.url,
+    state: d.state,
+    target: d.target,
+    git_ref: d.gitRef,
+    git_sha: d.gitSha,
+    commit_message: d.commitMessage,
+    created_at_provider: d.createdAt,
+    ready_at: d.state === "ready" ? new Date().toISOString() : null,
+    error_message: d.error,
+    inspector_url: d.inspectorUrl,
+    connection_id: connectionId,
+  };
+}
+
 async function recordDeployment(actor: Actor, projectId: string, connectionId: string, d: DeploymentInfo) {
-  if (!/^dpl_[A-Za-z0-9]+$/.test(d.id)) return;
-  await createAdminClient()
-    .from("magic_deployments")
-    .upsert(
-      {
-        account_id: actor.accountId,
-        project_id: projectId,
-        provider: "vercel",
-        provider_deployment_id: d.id,
-        url: d.url,
-        state: d.state,
-        target: d.target,
-        git_ref: d.gitRef,
-        git_sha: d.gitSha,
-        commit_message: d.commitMessage,
-        created_at_provider: d.createdAt,
-        ready_at: d.state === "ready" ? new Date().toISOString() : null,
-        error_message: d.error,
-        inspector_url: d.inspectorUrl,
-        connection_id: connectionId,
-      },
-      { onConflict: "provider,provider_deployment_id" }
-    );
+  return recordDeployments(actor, projectId, connectionId, [d]);
+}
+
+/** One upsert for a whole list (the live views refresh up to 20 at once). */
+async function recordDeployments(actor: Actor, projectId: string, connectionId: string, list: DeploymentInfo[]) {
+  const seen = new Set<string>();
+  const rows = list
+    .filter((d) => /^dpl_[A-Za-z0-9]+$/.test(d.id) && !seen.has(d.id) && (seen.add(d.id), true))
+    .map((d) => deploymentRow(actor, projectId, connectionId, d));
+  if (!rows.length) return;
+  await createAdminClient().from("magic_deployments").upsert(rows, { onConflict: "provider,provider_deployment_id" });
 }
 
 async function setLiveUrl(actor: Actor, project: ProjectRow, alias: string | null) {
@@ -519,7 +527,7 @@ export async function createHostingProject(actor: Actor, projectId: string, opts
     if (!(list.data.deployments ?? []).length) {
       await startDeployment(actor, projectId, { token, teamId, connection, vercelProjectId: vp.id, name: vp.name, repoId, ref: String(repo.metadata.default_branch ?? "main") });
     } else {
-      for (const d of list.data.deployments) await recordDeployment(actor, projectId, connection.id, deploymentFromApi(d));
+      await recordDeployments(actor, projectId, connection.id, list.data.deployments.map(deploymentFromApi));
     }
 
     await recordHostingInContext(actor, projectId, vp.name, dashboardUrl(connection, vp.name));
@@ -622,7 +630,7 @@ export async function getProjectHosting(actor: Actor, projectId: string, opts: {
     const list = await vercelRequest<{ deployments: VDeployment[] }>(token, "GET", `/v6/deployments?projectId=${encodeURIComponent(row.external_id)}&limit=10`, { teamId, allow: [404] });
     if (list.status === 404) return { ...info, problem: "Vercel no longer has this project. It may have been deleted." };
     const deployments = (list.data.deployments ?? []).map(deploymentFromApi);
-    for (const d of deployments) await recordDeployment(actor, projectId, connection.id, d);
+    await recordDeployments(actor, projectId, connection.id, deployments);
     if (deployments.some((d) => d.target === "production" && d.state === "ready")) {
       const p = await vercelRequest<VProject>(token, "GET", `/v9/projects/${encodeURIComponent(row.external_id)}`, { teamId });
       const alias = pickLiveAlias(p.data.targets?.production?.alias);
@@ -907,7 +915,7 @@ export async function getProductionState(actor: Actor, projectId: string): Promi
       vercelRequest<VProjectRollback>(token, "GET", `/v9/projects/${id}?rollbackInfo=true`, { teamId }),
     ]);
     const deployments = (list.data.deployments ?? []).map(deploymentFromApi);
-    for (const d of deployments) await recordDeployment(actor, projectId, connection.id, d);
+    await recordDeployments(actor, projectId, connection.id, deployments);
     const state = productionState(deployments, proj.data.lastAliasRequest);
     return { ...state, deployments, vercelProjectId: row.external_id, vercelProjectName: row.external_name };
   } catch (e) {
