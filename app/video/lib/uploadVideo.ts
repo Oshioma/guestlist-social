@@ -86,28 +86,57 @@ function newId(): string {
     : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
+// Signed-in staff: the session's token authorises the upload (bucket RLS).
+async function sessionAuth(): Promise<{ endpoint: string; headers: Record<string, string> }> {
+  const supabase = createClient();
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  if (!session) throw new Error("You've been signed out — sign in and try again");
+  return {
+    endpoint: `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/upload/resumable`,
+    headers: { authorization: `Bearer ${session.access_token}`, "x-upsert": "false" },
+  };
+}
+
+/** No sign-in (upload links): a one-off token the server signed for exactly
+ *  this path. Valid for 2 hours. */
+export function startSignedVideoUpload(
+  file: File,
+  storagePath: string,
+  signature: string,
+  mimeType: string,
+  onProgress: (percent: number) => void
+): UploadHandle {
+  return startTusUpload(file, ORIGINALS_BUCKET, storagePath, mimeType, onProgress, async () => ({
+    endpoint: `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/upload/resumable/sign`,
+    headers: {
+      apikey: process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? "",
+      "x-signature": signature,
+      "x-upsert": "false",
+    },
+  }));
+}
+
 function startTusUpload(
   file: File,
   bucketName: string,
   storagePath: string,
   mimeType: string,
-  onProgress: (percent: number) => void
+  onProgress: (percent: number) => void,
+  auth: () => Promise<{ endpoint: string; headers: Record<string, string> }> = sessionAuth
 ): UploadHandle {
   let upload: tus.Upload | null = null;
   let aborted = false;
 
   const promise = (async () => {
-    const supabase = createClient();
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-    if (!session) throw new Error("You've been signed out — sign in and try again");
+    const { endpoint, headers } = await auth();
 
     await new Promise<void>((resolve, reject) => {
       upload = new tus.Upload(file, {
-        endpoint: `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/upload/resumable`,
+        endpoint,
         retryDelays: [0, 3000, 5000, 10000, 20000, 30000],
-        headers: { authorization: `Bearer ${session.access_token}`, "x-upsert": "false" },
+        headers,
         uploadDataDuringCreation: true,
         removeFingerprintOnSuccess: true,
         metadata: {

@@ -18,6 +18,9 @@ export default async function VideoHome() {
             Make one quick video, or a full project with several reels.
           </p>
         </div>
+        <Link href="/video/links" className={`${secondaryBtn} text-base`}>
+          Upload links
+        </Link>
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2">
@@ -59,6 +62,7 @@ export default async function VideoHome() {
                 <div className="mt-1 line-clamp-2 text-base font-semibold">{p.name}</div>
                 <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-zinc-500">
                   {p.kind === "single" && <Pill tone="amber">Single video</Pill>}
+                  {p.upload_link_id && <Pill tone="blue">Sent by link</Pill>}
                   <ProjectStatusPill status={p.status} />
                   <span>
                     {p.asset_count} file{p.asset_count === 1 ? "" : "s"}

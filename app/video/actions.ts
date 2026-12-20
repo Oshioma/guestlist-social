@@ -137,6 +137,43 @@ export async function createSingleVideo(input: z.input<typeof SingleInput>): Pro
   return { ok: true, id: data.id as string };
 }
 
+const UploadLinkInput = z.object({
+  clientId: z.coerce.number().int().positive(),
+  label: z.string().trim().max(120).default(""),
+});
+
+// Upload links: anyone holding the link can send footage for this client
+// without signing in. Each upload waits for staff to approve its plan.
+export async function createUploadLink(input: z.input<typeof UploadLinkInput>): Promise<Result<{ token: string }>> {
+  const access = await staff();
+  const parsed = UploadLinkInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Pick a client" };
+  const supabase = await createClient();
+  const { data: client } = await supabase.from("clients").select("id").eq("id", parsed.data.clientId).maybeSingle();
+  if (!client) return { ok: false, error: "Pick one of your clients" };
+  const { randomBytes } = await import("node:crypto");
+  const token = randomBytes(16).toString("base64url");
+  const { error } = await supabase.from("video_upload_links").insert({
+    token,
+    client_id: parsed.data.clientId,
+    label: parsed.data.label,
+    created_by: access.userId,
+  });
+  if (error) return { ok: false, error: error.message };
+  revalidatePath("/video/links");
+  return { ok: true, token };
+}
+
+export async function setUploadLinkActive(id: string, active: boolean): Promise<Result> {
+  await staff();
+  if (!z.string().uuid().safeParse(id).success) return { ok: false, error: "Link not found" };
+  const supabase = await createClient();
+  const { error } = await supabase.from("video_upload_links").update({ active }).eq("id", id);
+  if (error) return { ok: false, error: error.message };
+  revalidatePath("/video/links");
+  return { ok: true };
+}
+
 // Fields the brief-matching step reads. Changing any of them re-checks the
 // footage against the brief (segment analysis itself is reused, so it's quick).
 const BRIEF_FIELDS = [

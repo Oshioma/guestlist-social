@@ -602,3 +602,48 @@ export async function listMusicTracks(
     client_name: t.client_id != null ? names.get(t.client_id) ?? null : null,
   }));
 }
+
+export type UploadLinkRow = {
+  id: string;
+  token: string;
+  client_id: number;
+  client_name: string;
+  label: string;
+  active: boolean;
+  daily_limit: number;
+  created_at: string;
+  uploads: number;
+  uploads_today: number;
+};
+
+// Staff list of upload links (RLS: staff only), with how much each is used.
+export async function listUploadLinks(): Promise<UploadLinkRow[]> {
+  const supabase = await createClient();
+  const [{ data: links }, clients, { data: projects }] = await Promise.all([
+    supabase
+      .from("video_upload_links")
+      .select("id, token, client_id, label, active, daily_limit, created_at")
+      .order("created_at", { ascending: false }),
+    listClients(),
+    supabase.from("video_projects").select("upload_link_id, created_at").not("upload_link_id", "is", null),
+  ]);
+  const names = new Map(clients.map((c) => [c.id, c.name]));
+  const since = Date.now() - 24 * 60 * 60 * 1000;
+  const used = new Map<string, { n: number; today: number }>();
+  for (const p of (projects ?? []) as { upload_link_id: string; created_at: string }[]) {
+    const u = used.get(p.upload_link_id) ?? { n: 0, today: 0 };
+    u.n += 1;
+    if (new Date(p.created_at).getTime() >= since) u.today += 1;
+    used.set(p.upload_link_id, u);
+  }
+  // Only links for clients this person can see.
+  return ((links ?? []) as Omit<UploadLinkRow, "client_name" | "uploads" | "uploads_today">[])
+    .filter((l) => names.has(Number(l.client_id)))
+    .map((l) => ({
+      ...l,
+      client_id: Number(l.client_id),
+      client_name: names.get(Number(l.client_id)) ?? "",
+      uploads: used.get(l.id)?.n ?? 0,
+      uploads_today: used.get(l.id)?.today ?? 0,
+    }));
+}
