@@ -167,6 +167,7 @@ export type AssetStatus = "uploaded" | "processing" | "ready" | "failed";
 export type VideoProject = {
   id: string;
   client_id: number;
+  kind?: "project" | "single"; // "single" = made with Make one video
   name: string;
   objective: string | null;
   brief: string;
