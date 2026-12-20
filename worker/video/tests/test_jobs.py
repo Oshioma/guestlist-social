@@ -106,3 +106,100 @@ def test_out_of_credit_fails_at_once_with_the_plain_message(monkeypatch):
     assert j["status"] == "failed"                       # not retried: retrying can't help
     assert j["message"] == GEMINI_OUT_OF_CREDIT
     assert j["error"].splitlines()[0] == GEMINI_OUT_OF_CREDIT and "PerDay" in j["error"]
+
+
+# ── Stuck-job recovery ──────────────────────────────────────────────────────
+
+class BeatSupa(FakeSupa):
+    """Records every write, and matches on status/locked_by like PostgREST."""
+
+    def __init__(self):
+        super().__init__({})
+        self.writes = []
+
+    def update(self, table, match, values):
+        row = self.tables[table][match["id"]]
+        if any(row.get(k) != v for k, v in match.items() if k != "id"):
+            return
+        self.writes.append(dict(values))
+        row.update(values)
+
+
+def _running(supa, attempts=1):
+    row = {"id": "j1", "kind": "slow", "asset_id": None, "attempts": attempts, "max_attempts": 3,
+           "status": "running", "locked_by": "w1", "locked_at": "2000-01-01T00:00:00+00:00"}
+    supa.tables["video_jobs"]["j1"] = dict(row)
+    return row
+
+
+def test_long_job_keeps_its_lock_fresh(monkeypatch):
+    import time
+    supa = BeatSupa()
+    monkeypatch.setattr(jobs, "BEAT_EVERY_S", 0.05)
+    monkeypatch.setitem(jobs.HANDLERS, "slow", lambda job: time.sleep(0.3))
+    monkeypatch.setattr(jobs._Heartbeat.__init__, "__defaults__", (0.05,))
+    jobs.run_one(supa, _running(supa), "w1")
+    beats = [w for w in supa.writes if set(w) == {"locked_at"}]
+    assert len(beats) >= 3, "the lock was refreshed while the job ran"
+    assert supa.tables["video_jobs"]["j1"]["status"] == "done"
+
+
+def test_heartbeat_never_touches_a_job_taken_over_by_another_worker(monkeypatch):
+    import time
+    supa = BeatSupa()
+    monkeypatch.setattr(jobs._Heartbeat.__init__, "__defaults__", (0.05,))
+
+    def taken_over(job):
+        supa.tables["video_jobs"]["j1"]["locked_by"] = "w2"  # stale-reclaimed and re-claimed
+        time.sleep(0.25)
+        supa.writes.clear()
+
+    monkeypatch.setitem(jobs.HANDLERS, "slow", taken_over)
+    jobs.run_one(supa, _running(supa), "w1")
+    assert not [w for w in supa.writes if set(w) == {"locked_at"}]
+
+
+def test_a_stopped_worker_hands_its_job_back_without_using_a_try(monkeypatch):
+    import pytest
+    supa = BeatSupa()
+
+    def stopped(job):
+        raise jobs.Shutdown("deploy")
+
+    monkeypatch.setitem(jobs.HANDLERS, "slow", stopped)
+    with pytest.raises(jobs.Shutdown):
+        jobs.run_one(supa, _running(supa, attempts=2), "w1")
+    j = supa.tables["video_jobs"]["j1"]
+    assert j["status"] == "queued" and j["locked_by"] is None and j["locked_at"] is None
+    assert j["attempts"] == 1 and "restart" in j["message"]
+
+
+def test_drain_stops_claiming_after_a_shutdown_and_asks_for_the_short_stale_window(monkeypatch):
+    supa = BeatSupa()
+    calls = []
+
+    def rpc(fn, args):
+        calls.append(args)
+        return [_running(supa)]
+
+    supa.rpc = rpc
+    monkeypatch.setitem(jobs.HANDLERS, "slow", lambda job: (_ for _ in ()).throw(jobs.Shutdown("x")))
+    assert jobs.drain(supa, worker_id="w1", kinds=["slow"]) == 0
+    assert len(calls) == 1 and calls[0]["p_stale_minutes"] == jobs.STALE_MINUTES == 3
+    assert supa.tables["video_jobs"]["j1"]["status"] == "queued"
+
+
+def test_a_hung_job_stops_being_vouched_for(monkeypatch):
+    import time
+    supa = BeatSupa()
+    monkeypatch.setattr(jobs._Heartbeat.__init__, "__defaults__", (0.03,))
+    monkeypatch.setattr(jobs, "IDLE_LIMIT_S", 0.1)
+
+    def hung(job):
+        time.sleep(0.4)  # no progress reported
+        beats = [w for w in supa.writes if set(w) == {"locked_at"}]
+        assert 1 <= len(beats) <= 4, "beats stop once the job looks hung"
+
+    monkeypatch.setitem(jobs.HANDLERS, "slow", hung)
+    jobs.run_one(supa, _running(supa), "w1")
+    assert supa.tables["video_jobs"]["j1"]["status"] == "done"

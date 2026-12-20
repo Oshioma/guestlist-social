@@ -22,6 +22,10 @@ class Supa:
         self.s = requests.Session()
         self.s.headers.update({"apikey": self.key, "Authorization": f"Bearer {self.key}"})
 
+    def clone(self) -> Supa:
+        """A separate client (own connection pool), e.g. for a background thread."""
+        return Supa(self.url, self.key)
+
     # ── PostgREST ──
     def rpc(self, fn: str, args: dict) -> Any:
         r = self.s.post(f"{self.url}/rest/v1/rpc/{fn}", json=args, timeout=30)
