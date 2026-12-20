@@ -2,15 +2,21 @@
 
 Claiming is atomic in Postgres (video_claim_jobs → FOR UPDATE SKIP LOCKED),
 so any number of runners can work in parallel without doing a job twice.
-Long jobs heartbeat (locked_at) so they aren't mistaken for dead ones.
+While a job runs, a background thread keeps its lock fresh (locked_at) every
+BEAT_EVERY_S, so a job whose worker died — a crash, a deploy, the machine
+being recycled — is noticed within STALE_MINUTES and queued again by the next
+runner (Supabase cron pokes the worker every minute). A worker that is told
+to stop hands its job back straight away.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import signal
 import socket
 import tempfile
+import threading
 import time
 import traceback
 from collections.abc import Callable
@@ -42,6 +48,13 @@ ORIGINALS = "video-originals"
 DERIVED = "video-derived"
 KINDS = ["ingest", "analyse", "match", "plan", "edit", "render", "export", "purge_original", "music", "transcribe", "orient", "trends", "matte"]
 HEARTBEAT_S = 10
+BEAT_EVERY_S = 20  # lock refresh while a job runs
+STALE_MINUTES = 3  # a running job not refreshed for this long is queued again
+IDLE_LIMIT_S = 20 * 60  # a job that reports no progress for this long is treated as hung
+
+
+class Shutdown(BaseException):
+    """The worker was told to stop (deploy, scale-down): hand the job back."""
 
 
 def now_iso(delta_s: float = 0) -> str:
@@ -54,9 +67,11 @@ class Job:
         self.row = row
         self.id = row["id"]
         self._last_beat = 0.0
+        self.last_progress = time.monotonic()  # read by the heartbeat's hang check
 
     def progress(self, pct: int, message: str | None = None, force: bool = False) -> None:
         t = time.monotonic()
+        self.last_progress = t
         if not force and t - self._last_beat < HEARTBEAT_S:
             return
         self._last_beat = t
@@ -161,18 +176,66 @@ def _fail(job: Job, err: Exception) -> None:
         })
 
 
-def run_one(supa, row: dict) -> None:
+class _Heartbeat:
+    """Keeps a running job's lock fresh from a background thread."""
+
+    def __init__(self, supa, job: Job, worker: str | None, every_s: float = BEAT_EVERY_S):
+        self.supa = supa.clone() if hasattr(supa, "clone") else supa
+        self.job = job
+        self.match = {"id": job.id, "status": "running", **({"locked_by": worker} if worker else {})}
+        self.every_s = every_s
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._run, name=f"beat-{job.id}", daemon=True)
+
+    def _run(self) -> None:
+        while not self.stop.wait(self.every_s):
+            if time.monotonic() - self.job.last_progress > IDLE_LIMIT_S:
+                # Stuck (a hung download or ffmpeg): stop vouching for it so
+                # the job is queued again and another worker takes it.
+                log.error("job %s made no progress for %ss: letting it go", self.match["id"], IDLE_LIMIT_S)
+                return
+            try:
+                self.supa.update("video_jobs", self.match, {"locked_at": now_iso()})
+            except Exception as err:  # noqa: BLE001 — a missed beat is retried next time
+                log.warning("heartbeat for %s failed: %s", self.match["id"], err)
+
+    def __enter__(self) -> None:
+        self.thread.start()
+
+    def __exit__(self, *exc) -> None:
+        self.stop.set()
+        self.thread.join(timeout=5)
+
+
+def _hand_back(supa, row: dict) -> None:
+    """Put an interrupted job straight back in the queue, without using up a try."""
+    try:
+        supa.update("video_jobs", {"id": row["id"], "status": "running"}, {
+            "status": "queued", "run_after": now_iso(), "locked_at": None, "locked_by": None,
+            "attempts": max(0, int(row.get("attempts") or 1) - 1),
+            "message": "Picked up again after a worker restart",
+        })
+    except Exception as err:  # noqa: BLE001 — the stale-lock check catches it anyway
+        log.error("couldn't hand back job %s: %s", row["id"], err)
+
+
+def run_one(supa, row: dict, worker: str | None = None) -> None:
     job = Job(supa, row)
     handler = HANDLERS.get(row["kind"])
     costs.take()  # start this job's tally from zero
     started = time.monotonic()
     try:
-        if not handler:
-            raise MediaError(f"Unknown job kind {row['kind']}")
-        handler(job)
+        with _Heartbeat(supa, job, worker or row.get("locked_by")):
+            if not handler:
+                raise MediaError(f"Unknown job kind {row['kind']}")
+            handler(job)
         supa.update("video_jobs", {"id": job.id}, {
             "status": "done", "progress": 100, "message": "Done", "locked_at": None,
         })
+    except (Shutdown, KeyboardInterrupt, SystemExit):
+        log.warning("job %s (%s) interrupted: handing it back", job.id, row["kind"])
+        _hand_back(supa, row)
+        raise
     except Exception as err:  # noqa: BLE001 — every failure is recorded on the job
         log.error("job %s (%s) failed: %s\n%s", job.id, row["kind"], err, traceback.format_exc())
         _fail(job, err)
@@ -180,15 +243,37 @@ def run_one(supa, row: dict) -> None:
         costs.save(supa, row, time.monotonic() - started)
 
 
+def _on_stop(signum, _frame) -> None:
+    raise Shutdown(f"signal {signum}")
+
+
+def _install_stop_handlers() -> None:
+    """Turn SIGTERM/SIGINT into Shutdown, so the running job is handed back.
+    Only possible on the main thread; elsewhere the stale-lock check covers it."""
+    if threading.current_thread() is not threading.main_thread():
+        return
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, _on_stop)
+        except (ValueError, OSError):
+            pass
+
+
 def drain(supa, worker_id: str | None = None, max_seconds: float = 3300, kinds: list[str] = KINDS) -> int:
     """Claim and run jobs one at a time until the queue is empty or time runs out."""
     worker_id = worker_id or f"{socket.gethostname()}-{os.getpid()}"
+    _install_stop_handlers()
     started = time.monotonic()
     done = 0
     while time.monotonic() - started < max_seconds:
-        rows = supa.rpc("video_claim_jobs", {"p_worker": worker_id, "p_kinds": kinds, "p_limit": 1}) or []
+        rows = supa.rpc("video_claim_jobs", {
+            "p_worker": worker_id, "p_kinds": kinds, "p_limit": 1, "p_stale_minutes": STALE_MINUTES,
+        }) or []
         if not rows:
             break
-        run_one(supa, rows[0])
+        try:
+            run_one(supa, rows[0], worker_id)
+        except Shutdown:
+            break  # job handed back; stop claiming
         done += 1
     return done
