@@ -13,6 +13,9 @@ import zipfile
 from datetime import datetime, timezone
 
 from . import (
+    background as backgrounds,
+)
+from . import (
     brand,
     captions,
     editor,
@@ -124,7 +127,23 @@ def handle_render(job) -> None:
         text, pos = shot_text(i, len(decisions), own, hook, cta)
         meta = a.get("metadata") or {}
         src_w, src_h = orient.display_size(int(a.get("width") or 1920), int(a.get("height") or 1080), rotation)
+        bg = backgrounds.clean(d.get("background"))
+        matte_url = bg_image = ""
+        if bg:
+            job.progress(5, f"Cutting out the background on shot {i + 1}", force=True)
+            try:
+                m = backgrounds.ensure_matte(supa, d, a, project)
+            except Exception as err:
+                raise MediaError(f"Couldn't cut out the background on shot {i + 1}: {err}") from err
+            if (d.get("background") or {}).get("matte", {}).get("key") != m["key"]:
+                fresh = dict(d.get("background") or {})
+                fresh["matte"] = {**(fresh.get("matte") or {}), "key": m["key"], "path": m["path"]}
+                supa.update("video_edit_decisions", {"id": d["id"]}, {"background": fresh})
+            matte_url = supa.signed_url(DERIVED, m["path"])
+            if bg["mode"] == "image":
+                bg_image = supa.signed_url(backgrounds.BRAND, bg["image_path"])
         shots.append(render.Shot(
+            background=bg, matte=matte_url, bg_image=bg_image,
             src=src, start_s=start, end_s=end, src_w=src_w, src_h=src_h, rotation=rotation,
             is_hdr=bool(meta.get("is_hdr")) and not is_preview,  # previews are already SDR
             has_audio=bool(a.get("has_audio")),

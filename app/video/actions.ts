@@ -8,6 +8,7 @@ import { getMemberAccess } from "@/lib/auth/permissions";
 import { pokeVideoWorker } from "@/lib/video/worker";
 import { cleanStyle } from "@/lib/video/textStyle";
 import {
+  BACKGROUND_MODES,
   ASPECTS,
   BRAND_BUCKET,
   BRAND_FONTS,
@@ -1229,6 +1230,80 @@ export async function updateShot(input: z.input<typeof ShotSettingsInput>): Prom
   if (audio || enhance || framing || autoFraming) await reelChanged(d.reel_id, d.project_id);
   else revalidatePath(`/video/projects/${d.project_id}/reels/${d.reel_id}`);
   return { ok: true };
+}
+
+const BackgroundInput = z.object({
+  decisionId: Uuid,
+  background: z
+    .object({
+      mode: z.enum(BACKGROUND_MODES),
+      colour: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+      image_path: z.string().max(300).optional(),
+    })
+    .nullable(),
+  applyToAll: z.boolean().default(false),
+});
+
+// Remove/replace a shot's background (blur, solid colour or a picture). The
+// cut-out runs on the worker's GPU only when someone asks for it here; the
+// cut-out is kept per trim, so changing the colour or picture is quick.
+export async function saveShotBackground(
+  input: z.input<typeof BackgroundInput>
+): Promise<Result<{ count: number }>> {
+  await staff();
+  const parsed = BackgroundInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "That background didn't look right" };
+  const { decisionId, background, applyToAll } = parsed.data;
+  const d = await loadDecision(decisionId);
+  if (!d) return { ok: false, error: "Shot not found" };
+  const supabase = await createClient(); // RLS-scoped
+  const { data: proj } = await supabase
+    .from("video_projects")
+    .select("client_id")
+    .eq("id", d.project_id)
+    .maybeSingle();
+  if (!proj) return { ok: false, error: "Project not found" };
+  let chosen: Record<string, unknown> | null = null;
+  if (background) {
+    chosen = { mode: background.mode };
+    if (background.mode === "colour") chosen.colour = (background.colour ?? "#FFFFFF").toUpperCase();
+    if (background.mode === "image") {
+      const path = background.image_path ?? "";
+      if (!path.startsWith(`${proj.client_id}/backgrounds/`) || path.includes("..")) {
+        return { ok: false, error: "Choose a picture to put behind the subject" };
+      }
+      chosen.image_path = path;
+    }
+  }
+  const { data: rows } = applyToAll
+    ? await supabase.from("video_edit_decisions").select("id, locked, background").eq("reel_id", d.reel_id)
+    : await supabase.from("video_edit_decisions").select("id, locked, background").eq("id", decisionId);
+  const targets = (rows ?? []).filter((r) => r.id === decisionId || !r.locked);
+  if (targets.length === 0) return { ok: false, error: "Shot not found" };
+  if (!applyToAll && d.locked) return { ok: false, error: "Unlock this shot to change it" };
+  const admin = createAdminClient();
+  for (const r of targets) {
+    const old = (r.background ?? {}) as { matte?: unknown };
+    // Keep the stored cut-out so it can be re-used (it's keyed by the trim).
+    const value = chosen ? { ...chosen, ...(old.matte ? { matte: old.matte } : {}) } : old.matte ? { matte: old.matte } : {};
+    const { error } = await supabase.from("video_edit_decisions").update({ background: value }).eq("id", r.id);
+    if (error) return { ok: false, error: error.message };
+    if (chosen) {
+      // r.id came from the RLS-scoped read above, so this is the viewer's own shot.
+      const { error: qErr } = await admin.rpc("video_enqueue_matte", { p_decision: r.id });
+      if (qErr) return { ok: false, error: qErr.message };
+    }
+  }
+  await logFeedback({
+    project_id: d.project_id,
+    reel_id: d.reel_id,
+    segment_id: d.segment_id,
+    action: "background",
+    detail: { background: chosen, all: applyToAll },
+  });
+  if (chosen) await pokeVideoWorker();
+  await reelChanged(d.reel_id, d.project_id);
+  return { ok: true, count: targets.length };
 }
 
 const AiEditInput = z.object({

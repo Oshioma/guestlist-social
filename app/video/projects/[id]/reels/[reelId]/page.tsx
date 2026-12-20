@@ -83,11 +83,12 @@ export default async function ReelEditorPage({ params }: { params: Promise<{ id:
   };
   const renderJob = pick("render");
   const editJob = pick("edit");
+  const matteBusy = jobs.some((j) => j.kind === "matte" && j.reel_id === reel.id);
   const editFailed = failedJobs.find((j) => j.kind === "edit" && j.reel_id === reel.id);
 
   return (
     <div>
-      <AutoRefresh active={Boolean(renderJob || editJob) || reel.status === "queued" || reel.status === "rendering"} />
+      <AutoRefresh active={Boolean(renderJob || editJob) || matteBusy || reel.status === "queued" || reel.status === "rendering"} />
       <ReelEditor
         projectId={project.id}
         projectName={project.name}
@@ -102,6 +103,7 @@ export default async function ReelEditorPage({ params }: { params: Promise<{ id:
           projectEnabled: project.branding ?? true,
           hasKit: kit.exists && Boolean(kit.logo_path || kit.primary_color || kit.accent_color || kit.font !== "classic" || (kit.end_card && kit.end_card_text.trim())),
           clientId: project.client_id,
+          colours: [kit.primary_color, kit.accent_color].filter((c): c is string => Boolean(c)),
         }}
         renderJob={renderJob}
         editJob={editJob}

@@ -18,6 +18,9 @@ import {
   type SegmentView,
   type ReelView,
   type ShotView,
+  BACKGROUND_MODES,
+  type BackgroundMode,
+  type ShotBackground,
   type StylePreset,
   type VideoAsset,
   type VideoProject,
@@ -481,7 +484,9 @@ export async function listProjectReels(
   );
   const { data: decisions } = await supabase
     .from("video_edit_decisions")
-    .select("id, reel_id, position, segment_id, asset_id, src_start_s, src_end_s, enhance, text_overlay, locked, crop, audio")
+    .select(
+      "id, reel_id, position, segment_id, asset_id, src_start_s, src_end_s, enhance, text_overlay, locked, crop, audio, background"
+    )
     .in(
       "reel_id",
       reels.map((r) => r.id)
@@ -489,6 +494,7 @@ export async function listProjectReels(
     .order("position");
   const segBy = new Map(segments.map((s) => [s.id, s]));
   const assetBy = new Map(assets.map((a) => [a.id, a]));
+  const backgrounds = await signShotBackgrounds(supabase, decisions ?? []);
   const shotsBy = new Map<string, ShotView[]>();
   for (const d of decisions ?? []) {
     const seg = d.segment_id ? segBy.get(d.segment_id) : undefined;
@@ -504,6 +510,7 @@ export async function listProjectReels(
       src_end_s: Number(d.src_end_s),
       role: (d.text_overlay as { role?: string } | null)?.role ?? null,
       text: (d.text_overlay as { text?: string } | null)?.text?.trim() || null,
+      background: backgrounds.get(d.id) ?? null,
       style: (() => {
         const st = cleanStyle((d.text_overlay as { style?: unknown } | null)?.style);
         return Object.keys(st).length ? st : null;
@@ -646,4 +653,55 @@ export async function listUploadLinks(): Promise<UploadLinkRow[]> {
       uploads: used.get(l.id)?.n ?? 0,
       uploads_today: used.get(l.id)?.today ?? 0,
     }));
+}
+
+type BgRow = {
+  mode?: string;
+  colour?: string;
+  image_path?: string;
+  matte?: { status?: string; error?: string | null; preview_path?: string; for?: Record<string, unknown> };
+};
+
+// Shots with a removed/replaced background: their settings plus short-lived
+// links to the preview still and the chosen picture.
+async function signShotBackgrounds(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  decisions: { id: string; background?: unknown }[]
+): Promise<Map<string, ShotBackground>> {
+  const out = new Map<string, ShotBackground>();
+  const rows = decisions
+    .map((d) => ({ id: d.id, bg: (d.background ?? {}) as BgRow }))
+    .filter((r) => (BACKGROUND_MODES as readonly string[]).includes(String(r.bg.mode)));
+  if (rows.length === 0) return out;
+  const previews = rows.map((r) => r.bg.matte?.preview_path).filter(Boolean) as string[];
+  const images = rows.map((r) => r.bg.image_path).filter(Boolean) as string[];
+  const [prev, img] = await Promise.all([
+    previews.length
+      ? supabase.storage.from(DERIVED_BUCKET).createSignedUrls(previews, 60 * 60)
+      : Promise.resolve({ data: [] as { path: string | null; signedUrl: string }[] }),
+    images.length
+      ? supabase.storage.from(BRAND_BUCKET).createSignedUrls(images, 60 * 60)
+      : Promise.resolve({ data: [] as { path: string | null; signedUrl: string }[] }),
+  ]);
+  const url = (list: { path: string | null; signedUrl: string }[] | null, p?: string) =>
+    (p && list?.find((x) => x.path === p)?.signedUrl) || null;
+  for (const { id, bg } of rows) {
+    const shown = (bg.matte?.for ?? null) as BgRow | null;
+    const current =
+      Boolean(shown) &&
+      shown!.mode === bg.mode &&
+      (bg.mode !== "colour" || String(shown!.colour ?? "").toUpperCase() === String(bg.colour ?? "").toUpperCase()) &&
+      (bg.mode !== "image" || shown!.image_path === bg.image_path);
+    out.set(id, {
+      mode: bg.mode as BackgroundMode,
+      colour: bg.colour,
+      image_path: bg.image_path,
+      image_url: url(img.data, bg.image_path),
+      status: (bg.matte?.status as ShotBackground["status"]) ?? null,
+      error: bg.matte?.error ?? null,
+      preview_url: url(prev.data, bg.matte?.preview_path),
+      preview_current: current,
+    });
+  }
+  return out;
 }

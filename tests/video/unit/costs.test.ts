@@ -21,6 +21,7 @@ const rates: CostRate[] = [
   { key: "modal:core_hour", label: "", usd: 0.047, unit: "", sort: 7 },
   { key: "modal:gib_hour", label: "", usd: 0.008, unit: "", sort: 8 },
   { key: "storage:gb_month", label: "", usd: 0.021, unit: "", sort: 9 },
+  { key: "ai:gpu:*:request", label: "", usd: 0.0002, unit: "", sort: 10 },
 ];
 const map = new Map(rates.map((r) => [r.key, r.usd]));
 
@@ -72,4 +73,12 @@ test("monthly totals split by service; storage only in the current month", () =>
   // 14 of 31 days gone: usage scales up, monthly items don't.
   const p = projectMonth(dec, now);
   assert.ok(Math.abs(p - ((1.5 + 0.63) * 31 / 14 + 2.1 + 25)) < 1e-9);
+});
+
+test("GPU cut-outs are priced per GPU-second and counted under Modal", () => {
+  const gpu = row({ provider: "gpu", model: "l4", requests: 1000 });
+  assert.ok(Math.abs(usageCost(gpu, map) - 0.2) < 1e-9);
+  const [month] = monthlyTotals([gpu], rates, [], [], 1, new Date("2026-12-14T12:00:00Z"));
+  assert.ok(Math.abs(month.byService.modal - 0.2) < 1e-9);
+  assert.equal(month.byService.claude, 0);
 });

@@ -191,6 +191,24 @@ export async function uploadBrandLogo(file: File, clientId: number): Promise<str
   return path;
 }
 
+/** Returns an error message, or null when the picture can be a background. */
+export function validateBackgroundImage(file: File): string | null {
+  if (!(LOGO_MIME_TYPES as readonly string[]).includes(file.type)) return "Use a JPG, PNG or WebP picture";
+  if (file.size <= 0) return "This file is empty";
+  if (file.size > LOGO_MAX_BYTES) return `Too large — the limit is ${formatBytes(LOGO_MAX_BYTES)}`;
+  return null;
+}
+
+/** A picture to put behind shots, kept with the client's brand files. Returns the path. */
+export async function uploadBackgroundImage(file: File, clientId: number): Promise<string> {
+  const path = `${clientId}/backgrounds/${newId()}.${LOGO_EXT[file.type] ?? "jpg"}`;
+  const { error } = await createClient()
+    .storage.from(BRAND_BUCKET)
+    .upload(path, file, { contentType: file.type, upsert: false });
+  if (error) throw error;
+  return path;
+}
+
 export function friendlyUploadError(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);
   if (/cancel/i.test(msg)) return "Cancelled";

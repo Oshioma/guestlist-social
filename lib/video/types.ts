@@ -220,6 +220,25 @@ export type PlanSummary = {
   brief_version: number;
 };
 
+export const BACKGROUND_MODES = ["blur", "colour", "image"] as const;
+export type BackgroundMode = (typeof BACKGROUND_MODES)[number];
+export const BACKGROUND_MODE_LABEL: Record<BackgroundMode, string> = {
+  blur: "Blur it",
+  colour: "Solid colour",
+  image: "Picture",
+};
+export type ShotBackground = {
+  mode: BackgroundMode;
+  colour?: string;
+  image_path?: string;
+  image_url?: string | null;
+  // The cut-out: made on the GPU worker, then a preview still of the result.
+  status: "working" | "ready" | "failed" | null;
+  error: string | null;
+  preview_url: string | null;
+  preview_current: boolean; // the preview shows the background chosen now
+};
+
 export type ShotView = {
   id: string;
   position: number;
@@ -244,6 +263,7 @@ export type ShotView = {
   has_audio: boolean;
   text: string | null; // the on-screen line the style wrote for this shot
   style: TypeStyle | null; // this shot's own text style (overrides the reel's)
+  background: ShotBackground | null; // removed / replaced background (null = original)
   beat: string | null; // the style's story beat for this shot, e.g. "Hook"
 };
 

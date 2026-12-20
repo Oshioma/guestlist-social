@@ -18,7 +18,7 @@ from fastapi import Header, HTTPException  # pip install modal fastapi (deploy m
 
 app = modal.App("guestlist-video")
 
-image = (
+base = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install("ffmpeg", "fonts-dejavu-core", "curl")
     # Face model for reframing (optional: without it, framing uses saliency).
@@ -54,6 +54,23 @@ image = (
     .run_commands(
         "python -c \"from faster_whisper import WhisperModel; WhisperModel('small', device='cpu', compute_type='int8')\""
     )
+)
+image = base.add_local_python_source("gl_video")
+
+# Background cut-outs: BiRefNet lite (MIT) on a GPU, weights baked into the image.
+matte_image = (
+    base.pip_install(
+        "torch==2.5.1",
+        "torchvision==0.20.1",
+        "transformers==4.46.3",
+        "timm==1.0.12",
+        "kornia==0.7.4",
+        "einops==0.8.0",
+    )
+    .run_commands(
+        "python -c \"from transformers import AutoModelForImageSegmentation as M; "
+        "M.from_pretrained('ZhengPeng7/BiRefNet_lite', trust_remote_code=True)\""
+    )
     .add_local_python_source("gl_video")
 )
 
@@ -69,6 +86,34 @@ def run_jobs() -> int:
 
     logging.basicConfig(level=logging.INFO)
     return drain(Supa())
+
+
+@app.cls(image=matte_image, secrets=[secret], gpu="L4", timeout=1200, scaledown_window=120, max_containers=2)
+class Matter:
+    """Cuts the subject out of one shot (called by the "matte" job and by
+    renders, see gl_video.background). Uploads the cut-out to video-derived."""
+
+    @modal.enter()
+    def load(self) -> None:
+        from gl_video.background import load_model
+
+        self.predict = load_model("cuda")
+
+    @modal.method()
+    def matte(self, src: str, start_s: float, dur_s: float, rotation: int, src_w: int, src_h: int,
+              dest: str) -> dict:
+        import tempfile
+        import time
+
+        from gl_video.background import DERIVED, compute_matte
+        from gl_video.supa import Supa
+
+        t0 = time.monotonic()
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "matte.mp4")
+            frames = compute_matte(src, start_s, dur_s, rotation, src_w, src_h, out, self.predict)
+            Supa().upload_file(DERIVED, dest, out, "video/mp4")
+        return {"frames": frames, "seconds": round(time.monotonic() - t0, 2)}
 
 
 @app.function(image=image, secrets=[secret])
