@@ -93,6 +93,50 @@ export async function createVideoProject(input: ProjectInputT): Promise<Result<{
   return { ok: true, id: data.id as string };
 }
 
+const SingleInput = z.object({
+  clientId: z.coerce.number().int().positive(),
+  name: z.string().trim().min(1, "Give the video a name").max(140),
+});
+
+// "Make one video": just a client, a name and footage. It's an ordinary
+// project set up for one reel, using the client's saved shape and length,
+// and the plan waits for approval before the video is made.
+export async function createSingleVideo(input: z.input<typeof SingleInput>): Promise<Result<{ id: string }>> {
+  const access = await staff();
+  const parsed = SingleInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the form" };
+  const { clientId, name } = parsed.data;
+  const supabase = await createClient();
+  // RLS: a team member only sees (and can use) their own clients.
+  const { data: client } = await supabase.from("clients").select("id").eq("id", clientId).maybeSingle();
+  if (!client) return { ok: false, error: "Pick one of your clients" };
+  const { data: settings } = await supabase
+    .from("video_client_settings")
+    .select("default_aspect, default_duration_s")
+    .eq("client_id", clientId)
+    .maybeSingle();
+  const aspect = (ASPECTS as readonly string[]).includes(String(settings?.default_aspect)) ? settings!.default_aspect : "9:16";
+  const { data, error } = await supabase
+    .from("video_projects")
+    .insert({
+      client_id: clientId,
+      name,
+      kind: "single",
+      brief: "One short social media video made from the best moments of this footage.",
+      reel_count: 1,
+      reel_duration_s: Number(settings?.default_duration_s) || 30,
+      aspect_ratio: aspect,
+      allow_reuse: false,
+      approve_plan_first: true,
+      created_by: access.userId,
+    })
+    .select("id")
+    .single();
+  if (error || !data) return { ok: false, error: error?.message ?? "Could not start the video" };
+  revalidatePath("/video");
+  return { ok: true, id: data.id as string };
+}
+
 // Fields the brief-matching step reads. Changing any of them re-checks the
 // footage against the brief (segment analysis itself is reused, so it's quick).
 const BRIEF_FIELDS = [

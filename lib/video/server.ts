@@ -121,6 +121,8 @@ export type ProjectListRow = VideoProject & {
   client_name: string;
   asset_count: number;
   footage_s: number;
+  // Single videos open straight onto their video once it has been made.
+  made_reel_id: string | null;
 };
 
 export async function listProjects(): Promise<ProjectListRow[]> {
@@ -144,11 +146,25 @@ export async function listProjects(): Promise<ProjectListRow[]> {
     c.s += Number(a.duration_s ?? 0);
     counts.set(a.project_id, c);
   }
+  const singles = ((projects ?? []) as VideoProject[]).filter((p) => p.kind === "single").map((p) => p.id);
+  const made = new Map<string, string>();
+  if (singles.length) {
+    const { data: reels } = await supabase
+      .from("video_reels")
+      .select("id, project_id, position")
+      .in("project_id", singles)
+      .not("render_path", "is", null)
+      .order("position");
+    for (const r of (reels ?? []) as { id: string; project_id: string }[]) {
+      if (!made.has(r.project_id)) made.set(r.project_id, r.id);
+    }
+  }
   return ((projects ?? []) as VideoProject[]).map((p) => ({
     ...p,
     client_name: names.get(p.client_id) ?? `Client ${p.client_id}`,
     asset_count: counts.get(p.id)?.n ?? 0,
     footage_s: counts.get(p.id)?.s ?? 0,
+    made_reel_id: made.get(p.id) ?? null,
   }));
 }
 
