@@ -4,7 +4,7 @@
 
 export type UsageRow = {
   month: string; // YYYY-MM-01
-  provider: string; // gemini | claude | modal | …
+  provider: string; // gemini | claude | modal | gpu | …
   model: string;
   requests: number;
   input_tokens: number;
@@ -64,6 +64,7 @@ export function usageCost(row: UsageRow, rates: Map<string, number>): number {
       Number(row.gib_hours) * (rates.get("modal:gib_hour") ?? 0);
   }
   const r = (kind: string) => rateFor(rates, row.provider, row.model, kind);
+  if (row.provider === "gpu") return Number(row.requests) * r("request"); // GPU-seconds (background cut-outs)
   return (
     (Number(row.input_tokens) / M) * r("input") +
     (Number(row.output_tokens) / M) * r("output") +
@@ -114,7 +115,9 @@ export function monthlyTotals(
       if (row.month.slice(0, 10) !== month) continue;
       const service: Service = row.provider === "gemini" || row.provider === "claude" || row.provider === "modal"
         ? row.provider
-        : "claude";
+        : row.provider === "gpu"
+          ? "modal"
+          : "claude";
       byService[service] += usageCost(row, map);
       estimated ||= Boolean(row.estimated);
     }

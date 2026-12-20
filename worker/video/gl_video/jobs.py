@@ -17,6 +17,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from . import costs, orient
+from .background import handle_matte
 from .media import MediaError, make_proxy, make_thumbnail, probe
 from .pipeline import (
     ConfigError,
@@ -39,7 +40,7 @@ log = logging.getLogger("gl_video")
 
 ORIGINALS = "video-originals"
 DERIVED = "video-derived"
-KINDS = ["ingest", "analyse", "match", "plan", "edit", "render", "export", "purge_original", "music", "transcribe", "orient", "trends"]
+KINDS = ["ingest", "analyse", "match", "plan", "edit", "render", "export", "purge_original", "music", "transcribe", "orient", "trends", "matte"]
 HEARTBEAT_S = 10
 
 
@@ -132,6 +133,7 @@ HANDLERS: dict[str, Callable[[Job], None]] = {
     "transcribe": handle_transcribe,
     "orient": handle_orient,
     "trends": handle_trends,
+    "matte": handle_matte,
 }
 
 

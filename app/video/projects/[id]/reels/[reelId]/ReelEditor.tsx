@@ -8,10 +8,12 @@ import {
   FIX_LABEL,
   GRADES,
   GRADE_LABEL,
+  BACKGROUND_MODE_LABEL,
   ROLE_LABEL,
   TRANSITIONS,
   TRANSITION_LABEL,
   formatDuration,
+  type BackgroundMode,
   type CaptionStyle,
   type Grade,
   type ReelView,
@@ -32,6 +34,7 @@ import {
   saveReelCaptions,
   saveReelLook,
   saveReelMusic,
+  saveShotBackground,
   trimShot,
   updateShot,
 } from "../../../../actions";
@@ -41,6 +44,7 @@ import TextStylePanel from "../../../../_components/TextStylePanel";
 import TurnedVideo from "../../../../_components/TurnedVideo";
 import { Pill, inputCls, primaryBtn, secondaryBtn } from "../../../../_components/ui";
 import { useDraft } from "../../../../_components/useDraft";
+import { friendlyUploadError, uploadBackgroundImage, validateBackgroundImage } from "../../../../lib/uploadVideo";
 
 // A moment of a footage file to play in the preview pop-up.
 type PreviewClip = { url: string; start: number; end: number; label: string; rotation: number };
@@ -48,7 +52,7 @@ type PreviewClip = { url: string; start: number; end: number; label: string; rot
 type Job = { kind: string; status: string; progress: number; message: string | null } | null;
 
 type Alt = SegmentView & { usedIn: string | null };
-type BrandingChoice = { projectEnabled: boolean; hasKit: boolean; clientId: number };
+type BrandingChoice = { projectEnabled: boolean; hasKit: boolean; clientId: number; colours: string[] };
 type StyleChoices = {
   current: string | null;
   projectStyleId: string | null;
@@ -281,6 +285,17 @@ export default function ReelEditor(props: Props) {
               {open[s.id] === "sound" && (
                 <SoundPanel shot={s} busy={busy} run={run} close={() => setOpen((o) => ({ ...o, [s.id]: "" }))} />
               )}
+              {open[s.id] === "background" && (
+                <BackgroundPanel
+                  shot={s}
+                  shotCount={reel.shots.length}
+                  clientId={props.branding.clientId}
+                  brandColours={props.branding.colours}
+                  busy={busy}
+                  run={run}
+                  close={() => setOpen((o) => ({ ...o, [s.id]: "" }))}
+                />
+              )}
             </li>
           ))}
         </ol>
@@ -397,6 +412,7 @@ function ShotRow({
           {muted ? " · muted" : s.audio.gain != null && s.audio.gain !== 1 ? ` · sound ${Math.round(s.audio.gain * 100)}%` : ""}
           {fixes.length ? ` · ${fixes.map((f) => FIX_LABEL[f]?.replace("can ", "") ?? f).join(", ")}` : ""}
           {s.crop.auto === false ? " · framing set" : ""}
+          {s.background ? ` · background: ${BACKGROUND_MODE_LABEL[s.background.mode].toLowerCase()}` : ""}
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
@@ -404,6 +420,7 @@ function ShotRow({
         {tab("replace", "Replace")}
         {tab("framing", "Framing")}
         {tab("sound", "Sound & fixes")}
+        {tab("background", "Background")}
         <button
           className="rounded-lg px-2 py-1 text-xs text-zinc-500 hover:bg-zinc-100 disabled:opacity-30"
           disabled={busy || index === 0}
@@ -749,6 +766,193 @@ function SoundPanel({ shot: s, busy, run, close }: { shot: ShotView; busy: boole
           Cancel
         </button>
       </div>
+    </div>
+  );
+}
+
+const BG_SWATCHES = ["#FFFFFF", "#000000", "#F4F1EA", "#1F2937", "#2563EB", "#16A34A", "#F59E0B", "#E11D48"];
+
+type BgDraft = { mode: "none" | BackgroundMode; colour: string; image_path: string };
+
+// Remove the shot's background and put something else behind the subject.
+// The AI cut-out only runs when "Show me" is pressed; once it's made, trying
+// another colour or picture is quick.
+function BackgroundPanel({
+  shot: s,
+  shotCount,
+  clientId,
+  brandColours,
+  busy,
+  run,
+  close,
+}: {
+  shot: ShotView;
+  shotCount: number;
+  clientId: number;
+  brandColours: string[];
+  busy: boolean;
+  run: Run;
+  close: () => void;
+}) {
+  const bg = s.background;
+  const saved: BgDraft = {
+    mode: bg?.mode ?? "none",
+    colour: bg?.colour ?? brandColours[0] ?? "#FFFFFF",
+    image_path: bg?.image_path ?? "",
+  };
+  const draft = useDraft<BgDraft>(`video-background:${s.id}`, saved);
+  const v = draft.value;
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [localUrl, setLocalUrl] = useState<{ path: string; url: string } | null>(null);
+  const pictureUrl =
+    localUrl && localUrl.path === v.image_path ? localUrl.url : bg?.image_path === v.image_path ? bg?.image_url ?? null : null;
+  const swatches = Array.from(new Set([...brandColours.map((c) => c.toUpperCase()), ...BG_SWATCHES]));
+  const cutting = Boolean(bg) && (bg!.status === "working" || (!bg!.preview_current && bg!.status !== "failed"));
+  const ready = !draft.dirty && Boolean(bg?.preview_current && bg?.preview_url);
+  const canSave = v.mode !== "image" || Boolean(v.image_path);
+
+  async function pick(file: File | undefined) {
+    if (!file) return;
+    const bad = validateBackgroundImage(file);
+    if (bad) return setUploadError(bad);
+    setUploadError(null);
+    setUploading(true);
+    try {
+      const path = await uploadBackgroundImage(file, clientId);
+      setLocalUrl({ path, url: URL.createObjectURL(file) });
+      draft.set({ ...v, mode: "image", image_path: path });
+    } catch (err) {
+      setUploadError(friendlyUploadError(err));
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  function save(applyToAll: boolean) {
+    const background =
+      v.mode === "none"
+        ? null
+        : v.mode === "colour"
+          ? { mode: v.mode, colour: v.colour }
+          : v.mode === "image"
+            ? { mode: v.mode, image_path: v.image_path }
+            : { mode: v.mode };
+    run(() => saveShotBackground({ decisionId: s.id, background, applyToAll }), () => {
+      draft.clear();
+      if (v.mode === "none") close();
+    });
+  }
+
+  const choice = (mode: BgDraft["mode"], label: string) => (
+    <button
+      type="button"
+      onClick={() => draft.set({ ...v, mode })}
+      className={`rounded-lg px-3 py-2 text-base ${v.mode === mode ? "bg-zinc-900 text-white" : "bg-zinc-100 text-zinc-800 hover:bg-zinc-200"}`}
+    >
+      {label}
+    </button>
+  );
+
+  return (
+    <div className="mt-3 space-y-4 border-t border-zinc-100 pt-3 text-base">
+      {draft.restored && <p className="text-sm text-amber-700">Restored your unsaved changes.</p>}
+      <div className="flex flex-wrap gap-2">
+        {choice("none", "Keep original")}
+        {choice("blur", BACKGROUND_MODE_LABEL.blur)}
+        {choice("colour", BACKGROUND_MODE_LABEL.colour)}
+        {choice("image", BACKGROUND_MODE_LABEL.image)}
+      </div>
+
+      {v.mode === "blur" && <p className="text-zinc-600">The subject stays sharp and everything behind them is softly blurred.</p>}
+
+      {v.mode === "colour" && (
+        <div className="flex flex-wrap items-center gap-2">
+          {swatches.map((c) => (
+            <button
+              key={c}
+              type="button"
+              title={brandColours.map((b) => b.toUpperCase()).includes(c) ? `${c} (brand colour)` : c}
+              aria-label={c}
+              onClick={() => draft.set({ ...v, colour: c })}
+              className={`h-9 w-9 rounded-full border ${v.colour.toUpperCase() === c ? "ring-2 ring-zinc-900 ring-offset-2" : "border-zinc-300"}`}
+              style={{ background: c }}
+            />
+          ))}
+          <label className="ml-2 flex items-center gap-2 text-zinc-600">
+            Any colour
+            <input
+              type="color"
+              value={v.colour}
+              onChange={(e) => draft.set({ ...v, colour: e.target.value.toUpperCase() })}
+              className="h-9 w-12 cursor-pointer rounded border border-zinc-300"
+            />
+          </label>
+        </div>
+      )}
+
+      {v.mode === "image" && (
+        <div className="flex flex-wrap items-center gap-4">
+          {pictureUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={pictureUrl} alt="Background picture" className="h-24 w-24 rounded-lg object-cover ring-1 ring-zinc-200" />
+          ) : v.image_path ? (
+            <span className="text-zinc-600">Picture chosen</span>
+          ) : null}
+          <label className={`${secondaryBtn} cursor-pointer`}>
+            {uploading ? "Uploading…" : v.image_path ? "Choose another picture" : "Choose a picture"}
+            <input
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              className="hidden"
+              disabled={uploading}
+              onChange={(e) => {
+                void pick(e.target.files?.[0]);
+                e.target.value = "";
+              }}
+            />
+          </label>
+          {uploadError && <p className="text-rose-600">{uploadError}</p>}
+        </div>
+      )}
+
+      {bg && !draft.dirty && (
+        <div className="rounded-xl bg-zinc-50 p-3">
+          {bg.status === "failed" ? (
+            <p className="text-rose-700">Couldn&apos;t cut out the background: {bg.error ?? "unknown error"}. Try again, or pick a clearer shot.</p>
+          ) : cutting ? (
+            <p className="animate-pulse text-zinc-700">Cutting out the subject… this takes about a minute. The page updates by itself.</p>
+          ) : ready ? (
+            <div className="space-y-2">
+              <p className="text-zinc-700">Preview of this shot (the reel is made with it next time):</p>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={bg.preview_url!} alt="Background preview" className="max-h-80 rounded-lg ring-1 ring-zinc-200" />
+            </div>
+          ) : null}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-3">
+        <button className={primaryBtn} disabled={busy || uploading || !canSave || (!draft.dirty && v.mode === saved.mode && bg?.status !== "failed")} onClick={() => save(false)}>
+          {v.mode === "none" ? "Put the original back" : "Show me"}
+        </button>
+        {shotCount > 1 && (
+          <button className={secondaryBtn} disabled={busy || uploading || !canSave} onClick={() => save(true)}>
+            Apply to all shots
+          </button>
+        )}
+        {draft.dirty && (
+          <button className="text-base text-zinc-500 underline" onClick={() => draft.clear()}>
+            Undo
+          </button>
+        )}
+        <button className="text-base text-zinc-500 underline" onClick={() => { draft.clear(); close(); }}>
+          Close
+        </button>
+      </div>
+      <p className="text-sm text-zinc-500">
+        Works best when the person or product stands out clearly. Locked shots are skipped by &quot;Apply to all shots&quot;.
+      </p>
     </div>
   );
 }

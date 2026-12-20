@@ -31,6 +31,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from . import background as backgrounds
 from . import brand as brands
 from . import captions as caps
 from . import look as looks
@@ -73,6 +74,9 @@ class Shot:
     tail_s: float = 0.0      # footage available after end_s (lets a crossfade keep the cut point)
     asset_id: str = ""       # which footage file (for captions)
     rotation: int = 0        # turn the picture this far clockwise first (sideways camera)
+    background: dict = field(default_factory=dict)  # background.clean(): blur / colour / image
+    matte: str = ""          # cut-out video (path or URL) when background is set
+    bg_image: str = ""       # picture for an "image" background (path or URL)
 
     @property
     def duration(self) -> float:
@@ -307,6 +311,17 @@ def _cut(shot: Shot, workdir: str, idx: int) -> str:
     return raw
 
 
+def _swap_background(shot: Shot, raw: str, workdir: str, idx: int) -> str:
+    """The upright cut with the subject laid over the shot's new background."""
+    if not (shot.background and shot.matte):
+        return raw
+    out = os.path.join(workdir, f"bgraw{idx}.mp4")
+    backgrounds.apply(raw, shot.background, shot.matte, shot.src_w, shot.src_h, shot.duration, out,
+                      shot.bg_image or None)
+    os.remove(raw)
+    return out
+
+
 def _finish(shot: Shot, raw: str, aspect: str, out_path: str, workdir: str, idx: int,
             look: Look, match: list[str], brand: Brand | None = None) -> None:
     out_w, out_h = SIZES[aspect]
@@ -355,7 +370,7 @@ def _finish(shot: Shot, raw: str, aspect: str, out_path: str, workdir: str, idx:
 
 def render_shot(shot: Shot, aspect: str, out_path: str, workdir: str, idx: int,
                 look: Look | None = None, match: list[str] | None = None) -> None:
-    raw = _cut(shot, workdir, idx)
+    raw = _swap_background(shot, _cut(shot, workdir, idx), workdir, idx)
     _finish(shot, raw, aspect, out_path, workdir, idx, look or Look(), match or [])
 
 
@@ -438,7 +453,7 @@ def render_reel(shots: list[Shot], aspect: str, out_path: str,
         for i, s in enumerate(shots):
             if on_progress:
                 on_progress(i / steps, f"Cutting shot {i + 1} of {len(shots)}")
-            raws.append(_cut(s, workdir, i))
+            raws.append(_swap_background(s, _cut(s, workdir, i), workdir, i))
 
         if look.match_shots and len(shots) > 1:
             if on_progress:
