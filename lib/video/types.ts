@@ -35,7 +35,7 @@ export const VIDEO_MIME_BY_EXT: Record<string, string> = {
 };
 export const VIDEO_MAX_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB
 // Upload links (no sign-in): per upload, and how many uploads a link takes a day.
-export const PUBLIC_MAX_FILES = 10;
+export const PUBLIC_MAX_FILES = 20;
 export const PUBLIC_MAX_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB in total
 export const PUBLIC_DAILY_LIMIT = 20;
 
