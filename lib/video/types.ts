@@ -34,6 +34,10 @@ export const VIDEO_MIME_BY_EXT: Record<string, string> = {
   webm: "video/webm",
 };
 export const VIDEO_MAX_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB
+// Upload links (no sign-in): per upload, and how many uploads a link takes a day.
+export const PUBLIC_MAX_FILES = 10;
+export const PUBLIC_MAX_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB in total
+export const PUBLIC_DAILY_LIMIT = 20;
 
 export const ORIGINALS_BUCKET = "video-originals";
 export const DERIVED_BUCKET = "video-derived";
@@ -168,6 +172,7 @@ export type VideoProject = {
   id: string;
   client_id: number;
   kind?: "project" | "single"; // "single" = made with Make one video
+  upload_link_id?: string | null; // sent in through an upload link (no sign-in)
   name: string;
   objective: string | null;
   brief: string;
