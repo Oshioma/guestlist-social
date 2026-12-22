@@ -156,9 +156,9 @@ export default function ReelEditor(props: Props) {
             </div>
           )}
           <div className="flex flex-wrap gap-2">
-            {(reel.status !== "ready" || outdated) && !working && (
+            {!working && (
               <button className={primaryBtn} disabled={busy} onClick={() => run(() => remakeReel(reel.id))}>
-                {reel.play_url ? "Make again with changes" : "Make this reel"}
+                {!reel.play_url ? "Make this reel" : reel.status === "failed" ? "Try again" : outdated ? "Make again with changes" : "Make again"}
               </button>
             )}
             {reel.status === "ready" && !outdated && reel.download_url && (
