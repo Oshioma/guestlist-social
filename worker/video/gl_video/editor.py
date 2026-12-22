@@ -50,6 +50,11 @@ length in seconds.
 Return the complete new shot list in order. Change only what the request
 needs; keep everything else as it is.
 - Shots marked "locked": true are approved. Keep them, unchanged, in place.
+- You can't change a shot's background. Shots with "new_background": true
+  have had theirs removed or replaced by hand. If the request is about a
+  background (a flicker, a gap, the wrong picture), keep that shot as it is
+  and say in the summary to use that shot's Background button. Never remove
+  or replace a shot just because of its background.
 - "seconds" is how long to use each moment (at most its "max").
 - Faster pace = shorter shots and/or more of them; slower = fewer, longer.
 - To replace a shot, use an m-ref whose description fits the request. Never
@@ -133,6 +138,7 @@ def build_prompt(reel: dict, current: list[dict], segs: dict[str, dict], cands: 
         lines.append(json.dumps({
             "ref": ref, "seconds": round(_f(d["src_end_s"]) - _f(d["src_start_s"]), 1), "max": round(hi - lo, 1),
             "locked": bool(d.get("locked")), "shot": s.get("shot_type") or "",
+            **({"new_background": True} if (d.get("background") or {}).get("mode") else {}),
             "text": str((d.get("text_overlay") or {}).get("text") or ""),
             "desc": (s.get("description") or "")[:200],
         }, ensure_ascii=False))

@@ -183,6 +183,8 @@ def test_edit_job_end_to_end(setup, monkeypatch):
     assert r["version"] == 4 and r["status"] == "planned"
     assert r["settings"]["last_edit_summary"] == "Faster, new ending"
     assert "Current look: grade cinematic, joins crossfade." in llm.prompt
+    shown = [json.loads(line) for line in llm.prompt.splitlines() if line.startswith('{"ref": "c')]
+    assert [bool(x.get("new_background")) for x in shown][:2] == [False, True], "the AI is told which shots have one"
     assert r["settings"]["look"] == {"grade": "warm"}  # transition "keep" → preset's crossfade stays
     assert supa.rpcs == [("video_enqueue_render", {"p_reel": "r1"})]
     assert next(iter(supa.t["video_feedback"].values()))["action"] == "instruction"

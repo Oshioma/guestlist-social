@@ -33,6 +33,7 @@ from . import orient
 log = logging.getLogger("gl_video")
 
 MODES = ("blur", "colour", "image")
+MATTE_VERSION = 2       # bump when cut-outs are made differently, so old ones are redone
 HANDLE_S = 1.2          # matte runs this far past the shot's end (crossfade handles)
 MATTE_LONG_SIDE = 768   # matte resolution; scaled up smoothly when composited
 MODEL_ID = "ZhengPeng7/BiRefNet_lite"
@@ -94,7 +95,8 @@ def keep_below(raw: object) -> float | None:
 
 def matte_key(asset_id: str, start_s: float, end_s: float, rotation: int) -> str:
     """Same footage + trim + turn → same cut-out."""
-    raw = json.dumps([asset_id, round(float(start_s), 3), round(float(end_s), 3), orient.normalise(rotation), MODEL_ID])
+    raw = json.dumps([asset_id, round(float(start_s), 3), round(float(end_s), 3), orient.normalise(rotation), MODEL_ID,
+                      MATTE_VERSION])
     return hashlib.sha1(raw.encode()).hexdigest()[:16]
 
 
@@ -140,7 +142,10 @@ def compute_matte(src: str, start_s: float, dur_s: float, rotation: int, src_w: 
     w, h = matte_size(src_w, src_h)
     fps = _fps(src)
     turn = orient.ffmpeg_filter(rotation)
-    vf = (f"{turn}," if turn else "") + f"scale={w}:{h}:flags=area,format=rgb24"
+    # fps=: phone footage often changes frame rate mid-clip. Resample to a
+    # steady rate so matte frame i is exactly start + i/fps on the clip's own
+    # clock; otherwise the cut-out drifts out of step with the shot.
+    vf = (f"{turn}," if turn else "") + f"fps={fps:.5f},scale={w}:{h}:flags=area,format=rgb24"
     reader = subprocess.Popen(
         ["ffmpeg", "-nostdin", "-v", "error", "-ss", f"{start_s:.3f}", "-i", src, "-t", f"{dur_s:.3f}",
          "-map", "0:v:0", "-vf", vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
