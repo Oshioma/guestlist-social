@@ -774,7 +774,7 @@ function SoundPanel({ shot: s, busy, run, close }: { shot: ShotView; busy: boole
 
 const BG_SWATCHES = ["#FFFFFF", "#000000", "#F4F1EA", "#1F2937", "#2563EB", "#16A34A", "#F59E0B", "#E11D48"];
 
-type BgDraft = { mode: "none" | BackgroundMode; colour: string; image_path: string };
+type BgDraft = { mode: "none" | BackgroundMode; colour: string; image_path: string; keep: number | null };
 
 // Remove the shot's background and put something else behind the subject.
 // The AI cut-out only runs when "Show me" is pressed; once it's made, trying
@@ -805,6 +805,7 @@ function BackgroundPanel({
     mode: bg?.mode ?? "none",
     colour: bg?.colour ?? brandColours[0] ?? "#FFFFFF",
     image_path: bg?.image_path ?? "",
+    keep: bg?.keep_below ?? null,
   };
   const draft = useDraft<BgDraft>(`video-background:${s.id}`, saved);
   const v = draft.value;
@@ -836,14 +837,15 @@ function BackgroundPanel({
   }
 
   function save(applyToAll: boolean) {
+    const keep = v.keep != null ? { keep_below: v.keep } : {};
     const background =
       v.mode === "none"
         ? null
         : v.mode === "colour"
-          ? { mode: v.mode, colour: v.colour }
+          ? { mode: v.mode, colour: v.colour, ...keep }
           : v.mode === "image"
-            ? { mode: v.mode, image_path: v.image_path }
-            : { mode: v.mode };
+            ? { mode: v.mode, image_path: v.image_path, ...keep }
+            : { mode: v.mode, ...keep };
     run(() => saveShotBackground({ decisionId: s.id, background, applyToAll }), () => {
       draft.clear();
       if (v.mode === "none") close();
@@ -922,6 +924,14 @@ function BackgroundPanel({
         </div>
       )}
 
+      {v.mode !== "none" && (
+        <KeepLine
+          value={v.keep}
+          onChange={(keep) => draft.set({ ...v, keep })}
+          frameUrl={bg?.preview_url ?? (s.rotation ? null : s.thumbnail_url)}
+        />
+      )}
+
       {bg && !draft.dirty && (
         <div className="rounded-xl bg-zinc-50 p-3">
           {bg.status === "failed" ? (
@@ -969,6 +979,83 @@ function BackgroundPanel({
       <p className="text-sm text-zinc-500">
         Works best when the person or product stands out clearly. Locked shots are skipped by &quot;Apply to all shots&quot;.
       </p>
+    </div>
+  );
+}
+
+// "Keep the table": everything below a line you drag stays as it was, and
+// only what's above it (behind the subject) is replaced. Soft edge.
+function KeepLine({
+  value,
+  onChange,
+  frameUrl,
+}: {
+  value: number | null;
+  onChange: (v: number | null) => void;
+  frameUrl: string | null;
+}) {
+  const [dragging, setDragging] = useState(false);
+  const on = value != null;
+  const line = value ?? 0.65;
+  const at = (e: React.PointerEvent<HTMLDivElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    onChange(Math.round(Math.min(0.95, Math.max(0.05, (e.clientY - r.top) / r.height)) * 1000) / 1000);
+  };
+  return (
+    <div className="space-y-3 rounded-xl border border-zinc-200 p-3">
+      <label className="flex items-center gap-3">
+        <input type="checkbox" className="h-5 w-5" checked={on} onChange={(e) => onChange(e.target.checked ? 0.65 : null)} />
+        <span>
+          <span className="font-medium">Keep the table</span>
+          <span className="text-zinc-600"> (or counter, floor…): only change what&apos;s behind, above a line</span>
+        </span>
+      </label>
+      {on && (
+        <div className="flex flex-wrap items-start gap-4">
+          <div
+            className="relative w-64 cursor-ns-resize touch-none select-none overflow-hidden rounded-lg bg-zinc-200"
+            style={{ aspectRatio: frameUrl ? undefined : "9 / 16" }}
+            onPointerDown={(e) => {
+              e.currentTarget.setPointerCapture(e.pointerId);
+              setDragging(true);
+              at(e);
+            }}
+            onPointerMove={(e) => dragging && at(e)}
+            onPointerUp={() => setDragging(false)}
+            onPointerCancel={() => setDragging(false)}
+          >
+            {frameUrl && (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={frameUrl} alt="" draggable={false} className="block w-full" />
+            )}
+            <div className="absolute inset-x-0 top-0 bg-rose-500/25" style={{ height: `${line * 100}%` }}>
+              <span className="absolute left-2 top-2 rounded bg-black/60 px-2 py-0.5 text-sm text-white">Changed</span>
+            </div>
+            <div className="absolute inset-x-0 bottom-0 bg-emerald-500/20" style={{ top: `${line * 100}%` }}>
+              <span className="absolute bottom-2 left-2 rounded bg-black/60 px-2 py-0.5 text-sm text-white">Kept</span>
+            </div>
+            <div className="absolute inset-x-0 h-1 -translate-y-1/2 bg-white shadow ring-1 ring-zinc-900" style={{ top: `${line * 100}%` }}>
+              <span className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white px-2 text-sm leading-5 ring-1 ring-zinc-900">
+                ⇕
+              </span>
+            </div>
+          </div>
+          <div className="max-w-xs space-y-2 text-zinc-700">
+            <p>Drag the line to the top edge of the table. Everything below it stays exactly as filmed; the edge is blended softly.</p>
+            <input
+              type="range"
+              min={0.05}
+              max={0.95}
+              step={0.01}
+              value={line}
+              onChange={(e) => onChange(Number(e.target.value))}
+              className="w-full"
+              aria-label="Keep line height"
+            />
+            {!frameUrl && <p className="text-sm text-zinc-500">Press &quot;Show me&quot; to see the line on this shot.</p>}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

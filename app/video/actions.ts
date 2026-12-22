@@ -1239,6 +1239,7 @@ const BackgroundInput = z.object({
       mode: z.enum(BACKGROUND_MODES),
       colour: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
       image_path: z.string().max(300).optional(),
+      keep_below: z.number().min(0.03).max(0.97).nullable().optional(),
     })
     .nullable(),
   applyToAll: z.boolean().default(false),
@@ -1274,6 +1275,7 @@ export async function saveShotBackground(
       }
       chosen.image_path = path;
     }
+    if (background.keep_below != null) chosen.keep_below = Math.round(background.keep_below * 1000) / 1000;
   }
   const { data: rows } = applyToAll
     ? await supabase.from("video_edit_decisions").select("id, locked, background").eq("reel_id", d.reel_id)
@@ -1283,9 +1285,15 @@ export async function saveShotBackground(
   if (!applyToAll && d.locked) return { ok: false, error: "Unlock this shot to change it" };
   const admin = createAdminClient();
   for (const r of targets) {
-    const old = (r.background ?? {}) as { matte?: unknown };
+    const old = (r.background ?? {}) as { matte?: unknown; keep_below?: unknown };
+    // The keep line belongs to this shot's framing: other shots keep their own.
+    let mine = chosen;
+    if (chosen && r.id !== decisionId) {
+      const { keep_below: _line, ...rest } = chosen;
+      mine = typeof old.keep_below === "number" ? { ...rest, keep_below: old.keep_below } : rest;
+    }
     // Keep the stored cut-out so it can be re-used (it's keyed by the trim).
-    const value = chosen ? { ...chosen, ...(old.matte ? { matte: old.matte } : {}) } : old.matte ? { matte: old.matte } : {};
+    const value = mine ? { ...mine, ...(old.matte ? { matte: old.matte } : {}) } : old.matte ? { matte: old.matte } : {};
     const { error } = await supabase.from("video_edit_decisions").update({ background: value }).eq("id", r.id);
     if (error) return { ok: false, error: error.message };
     if (chosen) {
