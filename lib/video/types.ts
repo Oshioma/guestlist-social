@@ -232,6 +232,9 @@ export type ShotBackground = {
   colour?: string;
   image_path?: string;
   image_url?: string | null;
+  // Keep everything below this line as it was (a table or counter): share of
+  // the frame height from the top. null = replace the whole background.
+  keep_below: number | null;
   // The cut-out: made on the GPU worker, then a preview still of the result.
   status: "working" | "ready" | "failed" | null;
   error: string | null;

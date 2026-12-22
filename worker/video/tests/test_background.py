@@ -269,3 +269,23 @@ def test_matte_job_skips_when_background_removed(clips, fake_remote):
     supa.tables["video_edit_decisions"]["d1"]["background"] = {}
     bgm.handle_matte(Job(supa))
     assert fake_remote.calls == [] and not os.environ.get("VIDEO_MATTE_LOCAL")
+
+
+def test_keep_below_is_cleaned():
+    assert bgm.clean({"mode": "blur", "keep_below": 0.6})["keep_below"] == 0.6
+    assert bgm.clean({"mode": "blur", "keep_below": "0.99"})["keep_below"] == 0.97
+    for bad in (None, "x", 0, 1, 1.5, -0.2, float("nan")):
+        assert "keep_below" not in bgm.clean({"mode": "blur", "keep_below": bad})
+
+
+def test_keep_below_keeps_the_table(shot_and_matte, tmp_path):
+    raw, matte = shot_and_matte  # the stand-in cut-out keeps only the left side
+    out = bgm.apply(raw, {"mode": "colour", "colour": "#FF0000", "keep_below": 0.6}, matte, 1920, 1080, 2.0,
+                    str(tmp_path / "o.mp4"))
+    f, orig = frame_rgb(out, 1.0, (480, 270)).astype(int), frame_rgb(raw, 1.0, (480, 270)).astype(int)
+    top_right = f[:120, 300:].reshape(-1, 3).mean(0)
+    assert top_right[0] > 200 and top_right[1] < 40                   # above the line: replaced
+    assert np.abs(f[190:, 300:] - orig[190:, 300:]).mean() < 12        # below the line: kept as it was
+    assert np.abs(f[:, :200] - orig[:, :200]).mean() < 12              # the subject still untouched
+    diff = lambda r: np.abs(f[r, 300:] - orig[r, 300:]).mean()
+    assert diff(220) < diff(162) < diff(100)                           # a soft blend at the line

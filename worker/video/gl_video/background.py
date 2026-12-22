@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import subprocess
 import tempfile
@@ -70,7 +71,25 @@ def clean(raw: object) -> dict:
         if not path or ".." in path or path.startswith("/"):
             return {}
         out["image_path"] = path
+    keep = keep_below(raw.get("keep_below"))
+    if keep is not None:
+        out["keep_below"] = keep
     return out
+
+
+KEEP_FEATHER = 0.04  # soft blend at the keep line, as a share of the frame height
+
+
+def keep_below(raw: object) -> float | None:
+    """Keep everything below this line (share of the frame height, from the
+    top) as it was — a table or counter — and only replace what's above it."""
+    try:
+        v = float(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if math.isnan(v) or v <= 0 or v >= 1:  # off the frame: not set
+        return None
+    return round(min(0.97, max(0.03, v)), 3)
 
 
 def matte_key(asset_id: str, start_s: float, end_s: float, rotation: int) -> str:
@@ -206,9 +225,16 @@ def load_model(device: str = "cuda") -> Predict:
 # ── putting a new background behind the subject (CPU, at render) ───────────
 
 
-def composite_graph(mode: str, w: int, h: int, colour: str | None = None, has_image: bool = False) -> str:
-    """filter_complex for inputs 0 = shot, 1 = matte, [2 = image] → [v]."""
-    m = "[1:v]format=gray,gblur=sigma=1.0[m0];[m0][0:v]scale2ref=flags=bicubic[m][fg0];[fg0]split[fg][bs]"
+def composite_graph(mode: str, w: int, h: int, colour: str | None = None, has_image: bool = False,
+                    keep: float | None = None) -> str:
+    """filter_complex for inputs 0 = shot, 1 = matte, [2 = image] → [v].
+    With `keep`, everything below that line stays too (soft edge)."""
+    hold = ""
+    if keep is not None:
+        k, f = keep_below(keep), KEEP_FEATHER
+        if k is not None:
+            hold = f",geq=lum='max(p(X,Y),255*clip((Y/H-{k:.3f})/{f}+0.5,0,1))'"
+    m = f"[1:v]format=gray,gblur=sigma=1.0{hold}[m0];[m0][0:v]scale2ref=flags=bicubic[m][fg0];[fg0]split[fg][bs]"
     if mode == "blur":
         sigma = max(8.0, w / 45)
         bg = f"[bs]gblur=sigma={sigma:.1f},eq=brightness=-0.03[bg]"
@@ -245,7 +271,8 @@ def apply(raw: str, setting: dict, matte: str, w: int, h: int, dur: float, out_p
         if not image:
             raise BackgroundError("The background picture is missing")
         inputs += ["-loop", "1", "-i", image]
-    graph = composite_graph(mode, w, h, setting.get("colour"), has_image=bool(image))
+    graph = composite_graph(mode, w, h, setting.get("colour"), has_image=bool(image),
+                            keep=setting.get("keep_below"))
     cmd = ["ffmpeg", "-nostdin", "-y", "-v", "error", *inputs, "-filter_complex", graph,
            "-map", "[v]", "-map", "0:a:0?", "-t", f"{dur:.3f}",
            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-c:a", "copy", out_path]

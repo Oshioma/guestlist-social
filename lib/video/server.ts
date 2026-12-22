@@ -659,6 +659,7 @@ type BgRow = {
   mode?: string;
   colour?: string;
   image_path?: string;
+  keep_below?: number;
   matte?: { status?: string; error?: string | null; preview_path?: string; for?: Record<string, unknown> };
 };
 
@@ -691,12 +692,14 @@ async function signShotBackgrounds(
       Boolean(shown) &&
       shown!.mode === bg.mode &&
       (bg.mode !== "colour" || String(shown!.colour ?? "").toUpperCase() === String(bg.colour ?? "").toUpperCase()) &&
-      (bg.mode !== "image" || shown!.image_path === bg.image_path);
+      (bg.mode !== "image" || shown!.image_path === bg.image_path) &&
+      Number(shown!.keep_below ?? 0) === Number(bg.keep_below ?? 0);
     out.set(id, {
       mode: bg.mode as BackgroundMode,
       colour: bg.colour,
       image_path: bg.image_path,
       image_url: url(img.data, bg.image_path),
+      keep_below: typeof bg.keep_below === "number" ? bg.keep_below : null,
       status: (bg.matte?.status as ShotBackground["status"]) ?? null,
       error: bg.matte?.error ?? null,
       preview_url: url(prev.data, bg.matte?.preview_path),
