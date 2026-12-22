@@ -317,7 +317,7 @@ def _swap_background(shot: Shot, raw: str, workdir: str, idx: int) -> str:
         return raw
     out = os.path.join(workdir, f"bgraw{idx}.mp4")
     backgrounds.apply(raw, shot.background, shot.matte, shot.src_w, shot.src_h, shot.duration, out,
-                      shot.bg_image or None)
+                      shot.bg_image or None, lead=backgrounds.matte_lead(shot.start_s))
     os.remove(raw)
     return out
 

@@ -297,7 +297,8 @@ def test_one_frame_flashes_in_the_cut_out_are_steadied(shot_and_matte, tmp_path)
     w, h, n = 768, 432, 80
     frames = np.zeros((n, h, w), np.uint8)
     frames[:, :, : w // 2] = 255
-    frames[::4, :, w // 2 :] = 255
+    for i in range(4, n, 8):  # 3-frame flashes, like a pour the model keeps losing
+        frames[i : i + 3, :, w // 2 :] = 255
     gray = tmp_path / "flash.gray"
     gray.write_bytes(frames.tobytes())
     matte = str(tmp_path / "flash.mp4")
@@ -330,3 +331,50 @@ def test_cut_out_stays_in_step_with_variable_frame_rate_footage(tmp_path):
     # At 1.4 s the footage is dark, so the cut-out must be empty there too.
     assert frame_rgb(matte, 1.4).mean() < 40
     assert frame_rgb(matte, 0.5).mean() > 200
+
+
+
+def test_steadying_keeps_the_cut_out_in_time_and_full_length():
+    # Frames numbered by brightness: after steadying, frame k must still be
+    # frame k (no shift), and none may go missing at either end.
+    out = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+         "color=black:s=8x8:r=25:d=0.6,format=gray,geq=lum='N*10'",
+         "-vf", bgm.STEADY, "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, check=True).stdout
+    firsts = np.frombuffer(out, np.uint8).reshape(-1, 64)[:, 0].astype(int)
+    expected = [min(255, max(0, round((v - 80) * 255 / 95))) for v in range(0, 150, 10)]
+    assert len(firsts) == 15
+    assert np.abs(firsts - np.array(expected)).max() <= 2
+
+
+def test_steadying_works_on_very_short_shots():
+    out = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=white:s=8x8:r=25:d=0.2,format=gray",
+         "-vf", bgm.STEADY, "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, check=True).stdout
+    assert len(out) == 5 * 64
+
+
+
+def test_the_lead_in_is_used_for_steadying_then_dropped(shot_and_matte, tmp_path):
+    raw, _ = shot_and_matte
+    # 10 frames (0.4 s) of lead-in where the cut-out is empty, then the subject
+    # is the left half. With the lead dropped, the shot starts on the subject.
+    w, h, n = 768, 432, 70
+    frames = np.zeros((n, h, w), np.uint8)
+    frames[10:, :, : w // 2] = 255
+    gray = tmp_path / "lead.gray"
+    gray.write_bytes(frames.tobytes())
+    matte = str(tmp_path / "lead.mp4")
+    ff("-f", "rawvideo", "-pix_fmt", "gray", "-s", f"{w}x{h}", "-r", "25", "-i", str(gray),
+       "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", matte)
+    out = bgm.apply(raw, {"mode": "colour", "colour": "#FF0000"}, matte, 1920, 1080, 2.0, str(tmp_path / "o.mp4"),
+                    lead=0.4)
+    f, orig = frame_rgb(out, 0.0, (480, 270)).astype(int), frame_rgb(raw, 0.0, (480, 270)).astype(int)
+    assert np.abs(f[:, :200] - orig[:, :200]).mean() < 12  # first frame: subject kept, not covered
+    assert abs(render._duration(out) - 2.0) < 0.15
+
+
+def test_matte_lead():
+    assert bgm.matte_lead(5.0) == bgm.LEAD_S
+    assert bgm.matte_lead(0.1) == 0.1
+    assert bgm.matte_lead(0) == 0.0

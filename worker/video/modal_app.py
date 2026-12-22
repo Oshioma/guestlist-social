@@ -57,7 +57,8 @@ base = (
 )
 image = base.add_local_python_source("gl_video")
 
-# Background cut-outs: BiRefNet lite (MIT) on a GPU, weights baked into the image.
+# Background cut-outs: BiRefNet (MIT) on a GPU, weights baked into the image.
+# Keep the model name in step with gl_video.background.MODEL_ID.
 matte_image = (
     base.pip_install(
         "torch==2.5.1",
@@ -69,7 +70,7 @@ matte_image = (
     )
     .run_commands(
         "python -c \"from transformers import AutoModelForImageSegmentation as M; "
-        "M.from_pretrained('ZhengPeng7/BiRefNet_lite', trust_remote_code=True)\""
+        "M.from_pretrained('ZhengPeng7/BiRefNet', trust_remote_code=True)\""
     )
     .add_local_python_source("gl_video")
 )
@@ -111,7 +112,7 @@ class Matter:
         t0 = time.monotonic()
         with tempfile.TemporaryDirectory() as tmp:
             out = os.path.join(tmp, "matte.mp4")
-            frames = compute_matte(src, start_s, dur_s, rotation, src_w, src_h, out, self.predict)
+            frames = compute_matte(src, start_s, dur_s, rotation, src_w, src_h, out, self.predict, batch=4)
             Supa().upload_file(DERIVED, dest, out, "video/mp4")
         return {"frames": frames, "seconds": round(time.monotonic() - t0, 2)}
 

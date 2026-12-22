@@ -4,7 +4,7 @@ A shot's `background` (video_edit_decisions.background) says what goes behind
 the subject: "blur" (the real scene, softened), "colour" (#RRGGBB) or "image"
 (a picture in the video-brand bucket). Empty = keep the original.
 
-The subject is cut out by an image-segmentation model (BiRefNet lite, MIT
+The subject is cut out by an image-segmentation model (BiRefNet, MIT
 licence) on a GPU worker (modal_app.Matter). That produces a "matte": a
 black-and-white video, white where the subject is, covering the shot's trim
 plus a little extra (crossfades borrow footage past the cut). Mattes are
@@ -33,10 +33,11 @@ from . import orient
 log = logging.getLogger("gl_video")
 
 MODES = ("blur", "colour", "image")
-MATTE_VERSION = 2       # bump when cut-outs are made differently, so old ones are redone
+MATTE_VERSION = 3       # bump when cut-outs are made differently, so old ones are redone
+LEAD_S = 0.4           # matte starts this far before the shot, so steadying has real frames to look back on
 HANDLE_S = 1.2          # matte runs this far past the shot's end (crossfade handles)
 MATTE_LONG_SIDE = 768   # matte resolution; scaled up smoothly when composited
-MODEL_ID = "ZhengPeng7/BiRefNet_lite"
+MODEL_ID = "ZhengPeng7/BiRefNet"  # full model: better on liquid and fine edges (keep modal_app.py in step)
 MODEL_SIZE = 1024
 BRAND = "video-brand"
 DERIVED = "video-derived"
@@ -78,6 +79,18 @@ def clean(raw: object) -> dict:
     return out
 
 
+# Steadying the cut-out before it's used:
+# - a centred median over 2*STEADY_RADIUS+1 frames removes flashes shorter
+#   than STEADY_RADIUS frames (a pour, steam, a patch of background the model
+#   is unsure about). tmedian alone shifts its output STEADY_RADIUS frames
+#   early and drops frames at both ends, so the clip is padded first: same
+#   length, same timing.
+# - then each pixel is pushed firmly to subject or background, keeping only a
+#   narrow soft band for real edges, so unsure pixels don't shimmer.
+STEADY_RADIUS = 4
+STEADY = (f"tpad=start={STEADY_RADIUS}:stop={STEADY_RADIUS}:start_mode=clone:stop_mode=clone,"
+          f"tmedian=radius={STEADY_RADIUS},lut=c0='clip((val-80)*255/95,0,255)'")
+
 KEEP_FEATHER = 0.04  # soft blend at the keep line, as a share of the frame height
 
 
@@ -91,6 +104,11 @@ def keep_below(raw: object) -> float | None:
     if math.isnan(v) or v <= 0 or v >= 1:  # off the frame: not set
         return None
     return round(min(0.97, max(0.03, v)), 3)
+
+
+def matte_lead(start_s: float) -> float:
+    """How far before the shot's start its matte begins."""
+    return round(min(LEAD_S, max(0.0, float(start_s))), 3)
 
 
 def matte_key(asset_id: str, start_s: float, end_s: float, rotation: int) -> str:
@@ -196,7 +214,7 @@ def compute_matte(src: str, start_s: float, dur_s: float, rotation: int, src_w: 
 
 
 def load_model(device: str = "cuda") -> Predict:
-    """BiRefNet lite → predict(frames) for the GPU worker."""
+    """BiRefNet → predict(frames) for the GPU worker."""
     import torch
     import torch.nn.functional as F
     from transformers import AutoModelForImageSegmentation
@@ -231,7 +249,7 @@ def load_model(device: str = "cuda") -> Predict:
 
 
 def composite_graph(mode: str, w: int, h: int, colour: str | None = None, has_image: bool = False,
-                    keep: float | None = None) -> str:
+                    keep: float | None = None, lead: float = 0.0) -> str:
     """filter_complex for inputs 0 = shot, 1 = matte, [2 = image] → [v].
     With `keep`, everything below that line stays too (soft edge)."""
     hold = ""
@@ -239,9 +257,9 @@ def composite_graph(mode: str, w: int, h: int, colour: str | None = None, has_im
         k, f = keep_below(keep), KEEP_FEATHER
         if k is not None:
             hold = f",geq=lum='max(p(X,Y),255*clip((Y/H-{k:.3f})/{f}+0.5,0,1))'"
-    # tmedian: a frame-by-frame flash (a pour, steam, a thin edge the model is
-    # unsure about) is replaced by its neighbours, without lagging behind.
-    m = f"[1:v]format=gray,tmedian=radius=2,gblur=sigma=1.0{hold}[m0];[m0][0:v]scale2ref=flags=bicubic[m][fg0];[fg0]split[fg][bs]"
+    # Steady first (using the lead-in frames too), then drop the lead-in.
+    skip = f",trim=start={lead:.3f},setpts=PTS-STARTPTS" if lead > 0 else ""
+    m = f"[1:v]format=gray,{STEADY}{skip},gblur=sigma=1.0{hold}[m0];[m0][0:v]scale2ref=flags=bicubic[m][fg0];[fg0]split[fg][bs]"
     if mode == "blur":
         sigma = max(8.0, w / 45)
         bg = f"[bs]gblur=sigma={sigma:.1f},eq=brightness=-0.03[bg]"
@@ -267,7 +285,7 @@ def _size(path: str) -> tuple[int, int] | None:
 
 
 def apply(raw: str, setting: dict, matte: str, w: int, h: int, dur: float, out_path: str,
-          image: str | None = None) -> str:
+          image: str | None = None, lead: float = 0.0) -> str:
     """Write `raw` with its background replaced to out_path (audio kept)."""
     mode = setting.get("mode")
     real = _size(raw)  # the cut may come from the preview file, not the original
@@ -279,7 +297,7 @@ def apply(raw: str, setting: dict, matte: str, w: int, h: int, dur: float, out_p
             raise BackgroundError("The background picture is missing")
         inputs += ["-loop", "1", "-i", image]
     graph = composite_graph(mode, w, h, setting.get("colour"), has_image=bool(image),
-                            keep=setting.get("keep_below"))
+                            keep=setting.get("keep_below"), lead=lead)
     cmd = ["ffmpeg", "-nostdin", "-y", "-v", "error", *inputs, "-filter_complex", graph,
            "-map", "[v]", "-map", "0:a:0?", "-t", f"{dur:.3f}",
            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-c:a", "copy", out_path]
@@ -302,7 +320,7 @@ def preview_still(src: str, start_s: float, dur_s: float, rotation: int, src_w: 
                         "-t", f"{dur_s:.3f}", "-map", "0:v:0", "-vf", vf, "-an", "-c:v", "libx264",
                         "-preset", "ultrafast", "-crf", "14", clip], check=True, capture_output=True)
         comp = os.path.join(tmp, "comp.mp4")
-        apply(clip, setting, matte, w, h, dur_s, comp, image)
+        apply(clip, setting, matte, w, h, dur_s, comp, image, lead=matte_lead(start_s))
         subprocess.run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-ss", f"{t:.3f}", "-i", comp,
                         "-frames:v", "1", "-q:v", "3", out_jpg], check=True, capture_output=True)
 
@@ -345,7 +363,8 @@ def ensure_matte(supa, decision: dict, asset: dict, project: dict, on_progress=N
     w0, h0 = int(asset.get("width") or 1920), int(asset.get("height") or 1080)
     src_w, src_h = orient.display_size(w0, h0, rotation)
     total = float(asset.get("duration_s") or 0) or (end + HANDLE_S)
-    dur = max(0.2, min(end + HANDLE_S, total) - start)
+    begin = start - matte_lead(start)
+    dur = max(0.2, min(end + HANDLE_S, total) - begin)
     if asset.get("proxy_path"):
         src = supa.signed_url(DERIVED, asset["proxy_path"], 2 * 3600)
     elif asset.get("storage_path") and not asset.get("original_deleted_at"):
@@ -355,7 +374,7 @@ def ensure_matte(supa, decision: dict, asset: dict, project: dict, on_progress=N
     path = matte_path(project["client_id"], project["id"], asset["id"], key)
     if on_progress:
         on_progress(10, "Cutting out the subject")
-    result = REMOTE(src, start, dur, rotation, src_w, src_h, path) or {}
+    result = REMOTE(src, begin, dur, rotation, src_w, src_h, path) or {}
     secs = float(result.get("seconds") or 0)
     if secs > 0:
         costs.record("gpu", "l4", requests=int(secs + 0.999))
