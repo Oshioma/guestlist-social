@@ -288,6 +288,8 @@ export default function ReelEditor(props: Props) {
               {open[s.id] === "background" && (
                 <BackgroundPanel
                   shot={s}
+                  reelOutdated={outdated || reel.status === "planned"}
+                  onMakeReel={() => run(() => remakeReel(reel.id))}
                   shotCount={reel.shots.length}
                   clientId={props.branding.clientId}
                   brandColours={props.branding.colours}
@@ -779,6 +781,8 @@ type BgDraft = { mode: "none" | BackgroundMode; colour: string; image_path: stri
 // another colour or picture is quick.
 function BackgroundPanel({
   shot: s,
+  reelOutdated,
+  onMakeReel,
   shotCount,
   clientId,
   brandColours,
@@ -787,6 +791,8 @@ function BackgroundPanel({
   close,
 }: {
   shot: ShotView;
+  reelOutdated: boolean;
+  onMakeReel: () => void;
   shotCount: number;
   clientId: number;
   brandColours: string[];
@@ -924,9 +930,19 @@ function BackgroundPanel({
             <p className="animate-pulse text-zinc-700">Cutting out the subject… this takes about a minute. The page updates by itself.</p>
           ) : ready ? (
             <div className="space-y-2">
-              <p className="text-zinc-700">Preview of this shot (the reel is made with it next time):</p>
+              <p className="text-zinc-700">Preview of this shot:</p>
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={bg.preview_url!} alt="Background preview" className="max-h-80 rounded-lg ring-1 ring-zinc-200" />
+              {reelOutdated ? (
+                <div className="flex flex-wrap items-center gap-3 pt-1">
+                  <button className={primaryBtn} disabled={busy} onClick={onMakeReel}>
+                    Put it in the reel
+                  </button>
+                  <span className="text-zinc-600">Makes the reel again with this background (and any other changes).</span>
+                </div>
+              ) : (
+                <p className="text-zinc-600">The reel has this background (or is being made with it now).</p>
+              )}
             </div>
           ) : null}
         </div>
