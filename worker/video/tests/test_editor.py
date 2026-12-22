@@ -154,6 +154,8 @@ class FakeSupa:
 def test_edit_job_end_to_end(setup, monkeypatch):
     segs, current, _ = setup
     supa = FakeSupa(segs, current)
+    bg = {"mode": "colour", "colour": "#FF0000", "matte": {"key": "k", "status": "ready"}}
+    supa.t["video_edit_decisions"]["d1"]["background"] = bg
     llm = Scripted(None)
 
     def reply(system, user, schema):
@@ -175,10 +177,14 @@ def test_edit_job_end_to_end(setup, monkeypatch):
                   key=lambda d: d["position"])
     assert [d.get("segment_id") for d in rows] == ["s0", "s1", "s5"]
     assert rows[1]["id"] == "d1" and (rows[1]["src_start_s"], rows[1]["src_end_s"]) == (11.0, 14.0)
+    assert rows[1]["background"] == bg, "a replaced background survives an AI edit"
+    assert rows[2]["background"] == {}
     r = supa.t["video_reels"]["r1"]
     assert r["version"] == 4 and r["status"] == "planned"
     assert r["settings"]["last_edit_summary"] == "Faster, new ending"
     assert "Current look: grade cinematic, joins crossfade." in llm.prompt
+    shown = [json.loads(line) for line in llm.prompt.splitlines() if line.startswith('{"ref": "c')]
+    assert [bool(x.get("new_background")) for x in shown][:2] == [False, True], "the AI is told which shots have one"
     assert r["settings"]["look"] == {"grade": "warm"}  # transition "keep" → preset's crossfade stays
     assert supa.rpcs == [("video_enqueue_render", {"p_reel": "r1"})]
     assert next(iter(supa.t["video_feedback"].values()))["action"] == "instruction"

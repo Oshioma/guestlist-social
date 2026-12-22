@@ -289,3 +289,44 @@ def test_keep_below_keeps_the_table(shot_and_matte, tmp_path):
     assert np.abs(f[:, :200] - orig[:, :200]).mean() < 12              # the subject still untouched
     diff = lambda r: np.abs(f[r, 300:] - orig[r, 300:]).mean()
     assert diff(220) < diff(162) < diff(100)                           # a soft blend at the line
+
+
+def test_one_frame_flashes_in_the_cut_out_are_steadied(shot_and_matte, tmp_path):
+    raw, _ = shot_and_matte
+    # A cut-out where the right half (a pour, say) pops in for single frames.
+    w, h, n = 768, 432, 80
+    frames = np.zeros((n, h, w), np.uint8)
+    frames[:, :, : w // 2] = 255
+    frames[::4, :, w // 2 :] = 255
+    gray = tmp_path / "flash.gray"
+    gray.write_bytes(frames.tobytes())
+    matte = str(tmp_path / "flash.mp4")
+    ff("-f", "rawvideo", "-pix_fmt", "gray", "-s", f"{w}x{h}", "-r", "25", "-i", str(gray),
+       "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", matte)
+    out = bgm.apply(raw, {"mode": "colour", "colour": "#FF0000"}, matte, 1920, 1080, 2.0, str(tmp_path / "o.mp4"))
+    reds = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", out, "-vf", "scale=96:54,format=rgb24",
+                           "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+    vids = np.frombuffer(reds, np.uint8).reshape(-1, 54, 96, 3)[:, :, 70:, :].astype(int)
+    red = (vids[..., 0] > 180) & (vids[..., 1] < 80)
+    assert red.mean(axis=(1, 2)).min() > 0.9, "the background never flashes back in"
+    assert abs(render._duration(out) - 2.0) < 0.15
+
+
+def test_cut_out_stays_in_step_with_variable_frame_rate_footage(tmp_path):
+    # 30 bright frames in the first second, then dark frames at 10 fps: a clip
+    # whose frame rate changes part-way, like phone footage often does.
+    vfr = str(tmp_path / "vfr.mp4")
+    ff("-f", "lavfi", "-i", "color=c=white:s=320x180:r=30:d=1.3333",
+       "-vf", "drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='gte(n,30)',"
+              "setpts='if(lt(N,30),N/30,1+(N-30)/10)/TB'",
+       "-fps_mode", "passthrough", "-c:v", "libx264", "-pix_fmt", "yuv420p", vfr)
+
+    def brightness(frames):  # stand-in model: bright pixels are "subject"
+        return np.where(frames.mean(axis=3) > 128, 255, 0).astype(np.uint8)
+
+    matte = str(tmp_path / "m.mp4")
+    bgm.compute_matte(vfr, 0, 1.8, 0, 320, 180, matte, brightness)
+    assert abs(render._duration(matte) - 1.8) < 0.15
+    # At 1.4 s the footage is dark, so the cut-out must be empty there too.
+    assert frame_rgb(matte, 1.4).mean() < 40
+    assert frame_rgb(matte, 0.5).mean() > 200
