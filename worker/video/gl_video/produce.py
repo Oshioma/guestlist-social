@@ -504,13 +504,13 @@ def handle_edit(job) -> None:
         raise MediaError("The reel was changed while the AI was working. Send the request again.")
 
     keep_cols = ("id", "reel_id", "position", "segment_id", "asset_id", "src_start_s", "src_end_s", "crop",
-                 "audio", "transition", "text_overlay", "enhance", "locked")
+                 "audio", "transition", "text_overlay", "enhance", "locked", "background")
     rows = []
     for r in result.rows:
         row = {k: r[k] for k in keep_cols if k in r}
         row["reel_id"] = reel["id"]
         for k, default in (("crop", {}), ("audio", {}), ("transition", {}), ("enhance", {}), ("locked", False),
-                           ("text_overlay", None), ("segment_id", None)):
+                           ("text_overlay", None), ("segment_id", None), ("background", {})):
             row.setdefault(k, default)
         rows.append(row)
     with_id = [r for r in rows if r.get("id")]

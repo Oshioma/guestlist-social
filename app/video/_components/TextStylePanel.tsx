@@ -148,6 +148,12 @@ export default function TextStylePanel({ reel, busy }: { reel: ReelView; busy: b
         </div>
       </div>
       {draft.restored && <p className="text-sm text-amber-700">Restored your unsaved style changes.</p>}
+      {!reel.settings.show_text && tab !== "caption" && (
+        <p className="rounded-lg bg-amber-50 px-3 py-2 text-base text-amber-900">
+          Text is switched off for this reel, so this style won&apos;t show yet. Tick <b>Show text on the video</b> in
+          On-screen text above.
+        </p>
+      )}
       <p className="text-base text-zinc-500">
         {tab === "reel"
           ? "How the story text looks on every shot."

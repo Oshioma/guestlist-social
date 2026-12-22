@@ -234,7 +234,9 @@ def composite_graph(mode: str, w: int, h: int, colour: str | None = None, has_im
         k, f = keep_below(keep), KEEP_FEATHER
         if k is not None:
             hold = f",geq=lum='max(p(X,Y),255*clip((Y/H-{k:.3f})/{f}+0.5,0,1))'"
-    m = f"[1:v]format=gray,gblur=sigma=1.0{hold}[m0];[m0][0:v]scale2ref=flags=bicubic[m][fg0];[fg0]split[fg][bs]"
+    # tmedian: a frame-by-frame flash (a pour, steam, a thin edge the model is
+    # unsure about) is replaced by its neighbours, without lagging behind.
+    m = f"[1:v]format=gray,tmedian=radius=2,gblur=sigma=1.0{hold}[m0];[m0][0:v]scale2ref=flags=bicubic[m][fg0];[fg0]split[fg][bs]"
     if mode == "blur":
         sigma = max(8.0, w / 45)
         bg = f"[bs]gblur=sigma={sigma:.1f},eq=brightness=-0.03[bg]"

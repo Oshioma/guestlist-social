@@ -289,3 +289,24 @@ def test_keep_below_keeps_the_table(shot_and_matte, tmp_path):
     assert np.abs(f[:, :200] - orig[:, :200]).mean() < 12              # the subject still untouched
     diff = lambda r: np.abs(f[r, 300:] - orig[r, 300:]).mean()
     assert diff(220) < diff(162) < diff(100)                           # a soft blend at the line
+
+
+def test_one_frame_flashes_in_the_cut_out_are_steadied(shot_and_matte, tmp_path):
+    raw, _ = shot_and_matte
+    # A cut-out where the right half (a pour, say) pops in for single frames.
+    w, h, n = 768, 432, 80
+    frames = np.zeros((n, h, w), np.uint8)
+    frames[:, :, : w // 2] = 255
+    frames[::4, :, w // 2 :] = 255
+    gray = tmp_path / "flash.gray"
+    gray.write_bytes(frames.tobytes())
+    matte = str(tmp_path / "flash.mp4")
+    ff("-f", "rawvideo", "-pix_fmt", "gray", "-s", f"{w}x{h}", "-r", "25", "-i", str(gray),
+       "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", matte)
+    out = bgm.apply(raw, {"mode": "colour", "colour": "#FF0000"}, matte, 1920, 1080, 2.0, str(tmp_path / "o.mp4"))
+    reds = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", out, "-vf", "scale=96:54,format=rgb24",
+                           "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+    vids = np.frombuffer(reds, np.uint8).reshape(-1, 54, 96, 3)[:, :, 70:, :].astype(int)
+    red = (vids[..., 0] > 180) & (vids[..., 1] < 80)
+    assert red.mean(axis=(1, 2)).min() > 0.9, "the background never flashes back in"
+    assert abs(render._duration(out) - 2.0) < 0.15

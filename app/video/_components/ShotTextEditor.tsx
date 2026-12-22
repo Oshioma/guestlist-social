@@ -88,7 +88,9 @@ export default function ShotTextEditor({
       </div>
       {draft.restored && <p className="text-sm text-amber-700">Restored your unsaved text.</p>}
       {!value.show && (
-        <p className="text-sm text-zinc-500">Text is hidden on the video. Tick the box to show it.</p>
+        <p className="rounded-lg bg-amber-50 px-3 py-2 text-base text-amber-900">
+          Text is hidden on the video. Tick <b>Show text on the video</b> to show it.
+        </p>
       )}
 
       <ol className={`space-y-2 ${value.show ? "" : "opacity-60"}`}>
@@ -116,7 +118,10 @@ export default function ShotTextEditor({
                   disabled={disabled}
                   placeholder="No text on this shot"
                   aria-label={`Text on shot ${i + 1}`}
-                  onChange={(e) => draft.set({ ...value, texts: { ...value.texts, [s.id]: e.target.value } })}
+                  // Typing text means you want to see it: switch text on.
+                  onChange={(e) =>
+                    draft.set({ ...value, show: value.show || e.target.value.trim() !== "", texts: { ...value.texts, [s.id]: e.target.value } })
+                  }
                 />
               </div>
               <span className="w-12 shrink-0 text-right text-sm tabular-nums text-zinc-400">
