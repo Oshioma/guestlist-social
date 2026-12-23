@@ -1,0 +1,12 @@
+Oshioma Archives
+================
+
+To start: double-click "Start Oshioma Archives.command".
+The first start downloads Node.js into this folder (one time, about 50 MB). Then the app opens in Safari.
+Leave the small window that appears open while you work; close it to quit.
+
+If macOS says it can't verify the file: open System Settings > Privacy & Security,
+scroll down and click "Open Anyway" next to "Start Oshioma Archives", then double-click again.
+
+Your backups are kept in the "Oshioma Archives" folder that appears here.
+Before downloading backups in Safari: Safari > Settings > General > untick "Open 'safe' files after downloading".
