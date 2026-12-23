@@ -45,6 +45,7 @@ import TurnedVideo from "../../../../_components/TurnedVideo";
 import { Pill, inputCls, primaryBtn, secondaryBtn } from "../../../../_components/ui";
 import { useDraft } from "../../../../_components/useDraft";
 import { friendlyUploadError, uploadBackgroundImage, validateBackgroundImage } from "../../../../lib/uploadVideo";
+import { PHONE_MAX, phoneSize } from "@/app/video/_components/phoneSize";
 
 // A moment of a footage file to play in the preview pop-up.
 type PreviewClip = { url: string; start: number; end: number; label: string; rotation: number };
@@ -136,7 +137,7 @@ export default function ReelEditor(props: Props) {
 
       {error && <p className="rounded-xl bg-rose-50 px-4 py-2 text-sm text-rose-700">{error}</p>}
 
-      <div className="grid gap-6 lg:grid-cols-[auto,1fr]">
+      <div className={`grid gap-6 ${reel.aspect_ratio === "16:9" ? "lg:grid-cols-[minmax(0,640px),1fr]" : "lg:grid-cols-[minmax(0,390px),1fr]"}`}>
         {/* Player + make */}
         <div className="space-y-3">
           {reel.play_url ? (
@@ -150,7 +151,7 @@ export default function ReelEditor(props: Props) {
           ) : (
             <div
               className="flex items-center justify-center rounded-xl bg-zinc-100 text-center text-sm text-zinc-500"
-              style={{ width: reel.aspect_ratio === "16:9" ? 320 : 220, aspectRatio: ASPECT[reel.aspect_ratio] ?? 9 / 16 }}
+              style={phoneSize(reel.aspect_ratio)}
             >
               Not made yet
             </div>
@@ -942,7 +943,7 @@ function BackgroundPanel({
             <div className="space-y-2">
               <p className="text-zinc-700">Preview of this shot:</p>
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={bg.preview_url!} alt="Background preview" className="max-h-80 rounded-lg ring-1 ring-zinc-200" />
+              <img src={bg.preview_url!} alt="Background preview" className="h-auto w-auto rounded-lg ring-1 ring-zinc-200" style={PHONE_MAX} />
               {reelOutdated ? (
                 <div className="flex flex-wrap items-center gap-3 pt-1">
                   <button className={primaryBtn} disabled={busy} onClick={onMakeReel}>
@@ -1401,7 +1402,7 @@ function PlayerOnce({ src, poster, aspect, dim }: { src: string; poster: string 
       playsInline
       preload="metadata"
       className={`rounded-xl bg-black object-contain ${dim ? "opacity-60" : ""}`}
-      style={{ width: aspect === "16:9" ? 320 : 220, aspectRatio: ASPECT[aspect] ?? 9 / 16 }}
+      style={phoneSize(aspect)}
     />
   );
 }

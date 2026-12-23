@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { getUploadResult } from "@/lib/video/uploadLinks";
 import WatchRefresh from "./WatchRefresh";
+import { PHONE_MAX } from "@/app/video/_components/phoneSize";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Your video", robots: { index: false, follow: false } };
@@ -39,7 +40,8 @@ export default async function WatchVideo({ params }: { params: Promise<{ token: 
                   poster={r.poster_url ?? undefined}
                   controls
                   playsInline
-                  className="mx-auto max-h-[70vh] w-full rounded-xl bg-black"
+                  className="mx-auto h-auto w-full rounded-xl bg-black"
+                  style={PHONE_MAX}
                 />
                 {r.download_url && (
                   <a

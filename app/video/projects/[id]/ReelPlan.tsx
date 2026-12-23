@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState, useTransition } from "react";
+import { type CSSProperties, useEffect, useState, useTransition } from "react";
 import { clearDraft, readDraft, writeDraft } from "@/lib/draft-storage";
 import {
   FIX_LABEL,
@@ -15,6 +15,7 @@ import { makeReels, planReels, remakeReel, removeReel, removeShot } from "../../
 import PostCaption from "../../_components/PostCaption";
 import ShotTextEditor from "../../_components/ShotTextEditor";
 import { Pill, inputCls, primaryBtn, secondaryBtn } from "../../_components/ui";
+import { phoneSize } from "@/app/video/_components/phoneSize";
 
 type ReelJob = { status: string; progress: number; message: string | null };
 
@@ -241,12 +242,6 @@ export default function ReelPlan(props: Props) {
   );
 }
 
-const ASPECT_CLASS: Record<string, string> = {
-  "9:16": "aspect-[9/16] w-48",
-  "1:1": "aspect-square w-60",
-  "16:9": "aspect-video w-80",
-};
-
 function ReelCard({
   reel,
   index,
@@ -321,12 +316,13 @@ function ReelCard({
 
       <div className="flex flex-wrap gap-4">
         {reel.play_url && (
-          <div className="space-y-2">
+          <div className="w-full space-y-2" style={{ maxWidth: phoneSize(reel.aspect_ratio).width }}>
             <StableVideo
               key={`${reel.id}:${reel.rendered_version}`}
               src={reel.play_url}
               poster={reel.poster_url}
-              className={`${ASPECT_CLASS[reel.aspect_ratio] ?? ASPECT_CLASS["9:16"]} rounded-xl bg-black object-contain ${outdated ? "opacity-60" : ""}`}
+              className={`rounded-xl bg-black object-contain ${outdated ? "opacity-60" : ""}`}
+              style={phoneSize(reel.aspect_ratio)}
             />
             <div className="flex flex-wrap gap-2">
               {reel.download_url && (
@@ -420,7 +416,7 @@ function ReelCard({
 
 // The page refreshes while work is running, and every refresh signs fresh
 // URLs. Keep the first URL for a given made version so playback isn't reset.
-function StableVideo({ src, poster, className }: { src: string; poster: string | null; className: string }) {
+function StableVideo({ src, poster, className, style }: { src: string; poster: string | null; className: string; style?: CSSProperties }) {
   const [stable] = useState({ src, poster });
   return (
     <video
@@ -430,6 +426,7 @@ function StableVideo({ src, poster, className }: { src: string; poster: string |
       playsInline
       preload="none"
       className={className}
+      style={style}
     />
   );
 }
