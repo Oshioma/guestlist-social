@@ -36,6 +36,7 @@ import {
   saveReelMusic,
   saveShotBackground,
   trimShot,
+  setReelSound,
   updateShot,
 } from "../../../../actions";
 import PostCaption from "../../../../_components/PostCaption";
@@ -238,6 +239,7 @@ export default function ReelEditor(props: Props) {
           <h2 className="text-base font-semibold">Shots</h2>
           <span className="text-xs text-zinc-500">Drag to reorder · lock the shots you&apos;re happy with</span>
         </div>
+        <ReelSoundBar reel={reel} busy={busy || working} run={run} />
         <ol className="space-y-2">
           {reel.shots.map((s, i) => (
             <li
@@ -768,6 +770,7 @@ function SoundPanel({ shot: s, busy, run, close }: { shot: ShotView; busy: boole
         <button className="text-sm text-zinc-500 underline" onClick={() => { draft.clear(); close(); }}>
           Cancel
         </button>
+        {draft.dirty && <span className="self-center text-base text-amber-700">Not saved yet: press Save to use this.</span>}
       </div>
     </div>
   );
@@ -1404,5 +1407,32 @@ function PlayerOnce({ src, poster, aspect, dim }: { src: string; poster: string 
       className={`rounded-xl bg-black object-contain ${dim ? "opacity-60" : ""}`}
       style={phoneSize(aspect)}
     />
+  );
+}
+
+// Every shot's own sound on or off in one click (each shot's Sound panel
+// still sets its own). Locked shots are left as they are.
+function ReelSoundBar({ reel, busy, run }: { reel: ReelView; busy: boolean; run: Run }) {
+  const withSound = reel.shots.filter((s) => s.has_audio);
+  if (withSound.length === 0) return null;
+  const on = withSound.filter((s) => s.audio.keep !== false).length;
+  const lockedOn = withSound.filter((s) => s.locked && s.audio.keep !== false).length;
+  return (
+    <div className="flex flex-wrap items-center gap-3 rounded-xl bg-zinc-50 px-4 py-3 text-base">
+      <span className="text-zinc-700">
+        {on === 0 ? "Every shot is muted" : on === withSound.length ? "Every shot keeps its own sound" : `${on} of ${withSound.length} shots keep their own sound`}
+      </span>
+      {on > lockedOn && (
+        <button className={secondaryBtn} disabled={busy} onClick={() => run(() => setReelSound({ reelId: reel.id, keep: false }))}>
+          Mute every shot
+        </button>
+      )}
+      {on < withSound.length && (
+        <button className="text-zinc-600 underline disabled:opacity-40" disabled={busy} onClick={() => run(() => setReelSound({ reelId: reel.id, keep: true }))}>
+          Turn every shot&apos;s sound back on
+        </button>
+      )}
+      {lockedOn > 0 && <span className="text-sm text-zinc-500">Locked shots aren&apos;t changed.</span>}
+    </div>
   );
 }

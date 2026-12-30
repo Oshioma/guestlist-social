@@ -1232,6 +1232,45 @@ export async function updateShot(input: z.input<typeof ShotSettingsInput>): Prom
   return { ok: true };
 }
 
+const ReelSoundInput = z.object({ reelId: Uuid, keep: z.boolean() });
+
+// Turn every shot's own sound off (or back on) in one go. Locked shots are
+// left as they are.
+export async function setReelSound(input: z.input<typeof ReelSoundInput>): Promise<Result> {
+  await staff();
+  const parsed = ReelSoundInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "That setting didn't look right" };
+  const { reelId, keep } = parsed.data;
+  const supabase = await createClient(); // RLS-scoped
+  const { data: reel } = await supabase.from("video_reels").select("id, project_id").eq("id", reelId).maybeSingle();
+  if (!reel) return { ok: false, error: "Reel not found" };
+  const { data: rows, error } = await supabase
+    .from("video_edit_decisions")
+    .select("id, audio")
+    .eq("reel_id", reelId)
+    .eq("locked", false);
+  if (error) return { ok: false, error: error.message };
+  const change = (rows ?? []).filter((r) => ((r.audio as { keep?: boolean } | null)?.keep !== false) !== keep);
+  for (const r of change) {
+    const gain = Number((r.audio as { gain?: number } | null)?.gain ?? 1);
+    const { error: e } = await supabase
+      .from("video_edit_decisions")
+      .update({ audio: { keep, gain: keep && gain < 0.05 ? 1 : gain } })
+      .eq("id", r.id);
+    if (e) return { ok: false, error: e.message };
+  }
+  if (change.length === 0) return { ok: true };
+  await logFeedback({
+    project_id: reel.project_id,
+    reel_id: reelId,
+    segment_id: null,
+    action: "audio",
+    detail: { all: true, keep, shots: change.length },
+  });
+  await reelChanged(reelId, reel.project_id);
+  return { ok: true };
+}
+
 const BackgroundInput = z.object({
   decisionId: Uuid,
   background: z
